@@ -2,6 +2,9 @@ using Microsoft.EntityFrameworkCore;
 using StlExplorerServer.Data;
 using StlExplorerServer.Repositories;
 using StlExplorerServer.Services;
+using StlExplorerServer.Services.Preparation;
+
+if (args is ["--preparer", ..]) return ConvertisseurModele.Executer(args);
 
 #region Initialisation de l'Application
 
@@ -66,6 +69,9 @@ builder.Services.AddScoped<IMetadonneesRepository, MetadataRepository>();
 // et la gestion s�curis�e des scopes DI (r�sout le probl�me de DbContext dispos�).
 builder.Services.AddSingleton<BackgroundScannerHostedService>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<BackgroundScannerHostedService>());
+
+builder.Services.AddSingleton<PreparationModelesService>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<PreparationModelesService>());
 
 #endregion
 
@@ -161,5 +167,6 @@ app.MapControllers();
 /// en boucle ind�finiment jusqu'� ce qu'on le stoppe manuellement.
 /// </summary>
 app.Run();
+return 0;
 
 #endregion

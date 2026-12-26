@@ -53,9 +53,11 @@ services:
       # Paquets de mise à jour des clients (APK Android, setup Windows) déposés par deploy\.
       # Correspond au partage réseau \\ds923.file4all.fr\Applications\STLExplorer (lecteur V:).
       - /volume1/Applications/STLExplorer:/data/updates:ro
+      - stlexplorer_cache:/app/cache
 
 volumes:
   mariadb_data:
     driver: local
   stlexplorer_config:
     driver: local
+  stlexplorer_cache:

@@ -1,6 +1,7 @@
 ﻿using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging;
 using StlExplorerServer.Services;
+using StlExplorerServer.Services.Preparation;
 using ClassLibStlExploServ;
 using System;
 using System.IO.Compression;
@@ -645,6 +646,112 @@ namespace StlExplorerServer.Controllers
                 return NotFound("Fichier introuvable dans l'archive.");
 
             return await DiffuserEntreeArchiveAsync(found.OpenEntryStream(), found.Size, nom);
+        }
+
+        /// <summary>
+        /// Indique l'état de l'aperçu compact d'un STL et lance sa préparation s'il manque.
+        /// </summary>
+        /// <returns>Un objet <c>{ etat }</c> valant « pret », « preparation », « attente » ou « indisponible ».</returns>
+        [HttpGet("modele/{id}/apercu3d/etat")]
+        public IActionResult GetEtatApercu3D(
+            int id,
+            [FromQuery] string nom,
+            [FromQuery] string? archive,
+            [FromServices] StlExplorerServer.Repositories.IMetadonneesRepository repository,
+            [FromServices] Microsoft.Extensions.Configuration.IConfiguration configuration,
+            [FromServices] PreparationModelesService preparation)
+        {
+            var erreur = ResoudreSourceApercu(id, nom, archive, repository, configuration,
+                out var source, out var entree);
+            if (erreur != null) return erreur;
+
+            var etat = EstPreparable(nom)
+                ? preparation.Demander(source, entree)
+                : PreparationModelesService.EtatIndisponible;
+            return Ok(new { etat });
+        }
+
+        /// <summary>
+        /// Sert l'aperçu compact (GLB) déjà préparé d'un STL.
+        /// </summary>
+        [HttpGet("modele/{id}/apercu3d")]
+        public IActionResult GetApercu3D(
+            int id,
+            [FromQuery] string nom,
+            [FromQuery] string? archive,
+            [FromServices] StlExplorerServer.Repositories.IMetadonneesRepository repository,
+            [FromServices] Microsoft.Extensions.Configuration.IConfiguration configuration,
+            [FromServices] PreparationModelesService preparation)
+        {
+            var erreur = ResoudreSourceApercu(id, nom, archive, repository, configuration,
+                out var source, out var entree);
+            if (erreur != null) return erreur;
+
+            var chemin = EstPreparable(nom) ? preparation.TrouverApercu(source, entree) : null;
+            if (chemin == null) return NotFound("Aperçu non disponible.");
+            var cle = Path.GetFileName(chemin).Split('.')[0];
+            Response.Headers.CacheControl = "no-cache";
+            return PhysicalFile(chemin, "model/gltf-binary", DateTimeOffset.UnixEpoch,
+                new Microsoft.Net.Http.Headers.EntityTagHeaderValue($"\"{cle}\""), enableRangeProcessing: true);
+        }
+
+        /// <summary>Indique si le fichier demandé peut être préparé (STL uniquement).</summary>
+        private static bool EstPreparable(string nom) =>
+            Path.GetExtension(nom).Equals(".stl", StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// Résout et contrôle la source d'un aperçu : le STL lui-même, ou l'archive qui le contient.
+        /// </summary>
+        /// <param name="id">Identifiant du modèle.</param>
+        /// <param name="nom">Nom du fichier, ou de l'entrée si une archive est indiquée.</param>
+        /// <param name="archive">Nom de l'archive, ou <c>null</c>.</param>
+        /// <param name="repository">Accès aux modèles.</param>
+        /// <param name="configuration">Configuration des bases autorisées.</param>
+        /// <param name="source">Chemin contrôlé du STL ou de l'archive.</param>
+        /// <param name="entree">Nom de l'entrée dans l'archive, ou <c>null</c>.</param>
+        /// <returns>La réponse d'erreur, ou <c>null</c> si la source est acceptée.</returns>
+        private IActionResult? ResoudreSourceApercu(
+            int id,
+            string nom,
+            string? archive,
+            StlExplorerServer.Repositories.IMetadonneesRepository repository,
+            Microsoft.Extensions.Configuration.IConfiguration configuration,
+            out string source,
+            out string? entree)
+        {
+            source = string.Empty;
+            entree = null;
+
+            var modele = repository.GetModeleById(id);
+            if (modele == null) return NotFound();
+            if (string.IsNullOrWhiteSpace(modele.CheminDossier))
+                return BadRequest("Le modèle n'a pas de chemin de dossier.");
+            if (!CheminsSecurises.EstAutorise(configuration, modele.CheminDossier))
+                return NotFound("Dossier introuvable sur le disque.");
+
+            if (string.IsNullOrWhiteSpace(archive))
+            {
+                var chemin = CheminsSecurises.Combiner(modele.CheminDossier, nom);
+                if (chemin == null)
+                    return BadRequest("Nom de fichier refusé.");
+                if (!System.IO.File.Exists(chemin))
+                    return NotFound("Fichier 3D introuvable.");
+                source = chemin;
+                return null;
+            }
+
+            if (!CheminsSecurises.EstNomSimple(archive))
+                return BadRequest("Nom d'archive refusé.");
+
+            var cheminArchive = CheminsSecurises.Combiner(modele.CheminDossier, archive);
+            if (cheminArchive == null)
+                return BadRequest("Nom d'archive refusé.");
+            if (!System.IO.File.Exists(cheminArchive))
+                return NotFound("Archive introuvable.");
+
+            source = cheminArchive;
+            entree = nom;
+            return null;
         }
 
         /// <summary>

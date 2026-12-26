@@ -8,3 +8,6 @@ services:
   stlexplorer-api:
     volumes:
       - /volume1/Applications/STLExplorer:/data/updates:ro
+      - stlexplorer_cache:/app/cache
+volumes:
+  stlexplorer_cache:

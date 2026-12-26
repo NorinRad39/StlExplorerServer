@@ -639,6 +639,38 @@ function creerSuiviTelechargement() {
 }
 
 let jetonChargement = 0;
+const DELAI_MAX_PREPARATION = 120000;
+
+function urlApercu(url, suffixe) {
+  return url.replace('/fichier3d?', '/apercu3d' + suffixe + '?');
+}
+
+async function attendrePreparation(url, jeton) {
+  const debut = performance.now();
+  while (jeton === jetonChargement && performance.now() - debut < DELAI_MAX_PREPARATION) {
+    const reponse = await fetch(urlApercu(url, '/etat'), { cache: 'no-store' });
+    if (!reponse.ok) return false;
+    const { etat } = await reponse.json();
+    if (etat !== 'preparation') return etat === 'pret';
+    reportLog('Preparation sur le NAS... ' + Math.round((performance.now() - debut) / 1000) + ' s', false);
+    await new Promise(suite => setTimeout(suite, 1500));
+  }
+  return false;
+}
+
+async function chargerGeometriePreparee(url) {
+  const [{ GLTFLoader }, { MeshoptDecoder }] = await Promise.all([
+    import('./vendor/three/addons/loaders/GLTFLoader.js'),
+    import('./vendor/three/addons/libs/meshopt_decoder.module.js')
+  ]);
+  if (!MeshoptDecoder.supported) throw new Error('WebAssembly indisponible');
+  const gltf = await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder)
+    .loadAsync(urlApercu(url, ''), creerSuiviTelechargement());
+  let geometrie = null;
+  gltf.scene.traverse(c => { if (c.isMesh) geometrie = c.geometry; });
+  if (!geometrie) throw new Error('Apercu sans maillage');
+  return geometrie;
+}
 
 window.loadModel = function (url, extension) {
   const jeton = ++jetonChargement;
@@ -674,11 +706,29 @@ window.loadModel = function (url, extension) {
   };
 
   if (ext === '.stl') {
-    new STLLoader().load(url, function (geometry) {
-      if (jeton !== jetonChargement) return;
-      surAnalyse();
-      afficher(new THREE.Mesh(geometry, mat));
-    }, onProgress, onError);
+    const chargerStlOriginal = function () {
+      new STLLoader().load(url, function (geometry) {
+        if (jeton !== jetonChargement) return;
+        surAnalyse();
+        afficher(new THREE.Mesh(geometry, mat));
+      }, creerSuiviTelechargement(), onError);
+    };
+    if (!mobile) {
+      chargerStlOriginal();
+    } else {
+      attendrePreparation(url, jeton)
+        .then(pret => pret && jeton === jetonChargement ? chargerGeometriePreparee(url) : null)
+        .catch(() => null)
+        .then(geometrie => {
+          if (jeton !== jetonChargement) return;
+          if (!geometrie) {
+            chargerStlOriginal();
+            return;
+          }
+          surAnalyse();
+          afficher(new THREE.Mesh(geometrie, mat));
+        });
+    }
   } else if (ext === '.obj') {
     new OBJLoader().load(url, function (group) {
       if (jeton !== jetonChargement) return;

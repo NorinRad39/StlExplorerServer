@@ -72,6 +72,7 @@ namespace StlExplorerClient
             FamilleEntry.TextChanged += (_, _) => MettreAJourFilAriane();
             SujetEntry.TextChanged += (_, _) => MettreAJourFilAriane();
             ModeleEntry.TextChanged += (_, _) => MettreAJourFilAriane();
+            InitialiserRecherche();
 
             Loaded += OnPageLoaded;
         }
@@ -109,6 +110,7 @@ namespace StlExplorerClient
             }
 
             if (_pleinEcran) EtendreScene();
+            if (_modeRecherche) AppliquerModeRecherche();
         }
 
         /// <summary>
@@ -566,7 +568,7 @@ namespace StlExplorerClient
         private void OnFamilleTextChanged(object sender, TextChangedEventArgs e)
         {
             UpdateFamilles(e.NewTextValue);
-            FamilleListContainer.IsVisible = !_majProgrammatique && !string.IsNullOrWhiteSpace(e.NewTextValue);
+            ActualiserListeSaisie(FamilleEntry, e.NewTextValue);
             ClearChildEntries(SujetEntry, ModeleEntry);
             UpdateSujets();
             UpdateModeles();
@@ -575,21 +577,30 @@ namespace StlExplorerClient
 
         private void OnFamilleDropdownClicked(object sender, EventArgs e)
         {
-            UpdateFamilles(); // Rafraîchit les choix sans filtre texte
-            FamilleListContainer.IsVisible = !FamilleListContainer.IsVisible;
+            FermerClavier();
+            BasculerListe(FamilleEntry);
         }
 
         private void OnFamilleSelectionChanged(object sender, SelectionChangedEventArgs e)
         {
             if (e.CurrentSelection.FirstOrDefault() is string selection)
             {
-                FamilleEntry.Text = selection;
-                FamilleListContainer.IsVisible = false;
                 FamilleCollectionView.SelectedItem = null;
-                UpdateSujets();
-                SujetListContainer.IsVisible = true;
-                RafraichirEtatInterface();
+                ChoisirFamille(selection);
             }
+        }
+
+        /// <summary>
+        /// Retient la famille choisie puis ouvre la liste des sujets.
+        /// </summary>
+        /// <param name="famille">Valeur exacte de la liste.</param>
+        private void ChoisirFamille(string famille)
+        {
+            _dernierChoixFamille = famille;
+            FamilleEntry.Text = famille;
+            FermerClavier();
+            OuvrirListe(SujetEntry);
+            RafraichirEtatInterface();
         }
 
         // ============================================
@@ -598,7 +609,7 @@ namespace StlExplorerClient
         private void OnSujetTextChanged(object sender, TextChangedEventArgs e)
         {
             UpdateSujets(e.NewTextValue);
-            SujetListContainer.IsVisible = !_majProgrammatique && !string.IsNullOrWhiteSpace(e.NewTextValue);
+            ActualiserListeSaisie(SujetEntry, e.NewTextValue);
             ClearChildEntries(ModeleEntry);
             UpdateModeles();
             RafraichirEtatInterface();
@@ -606,33 +617,51 @@ namespace StlExplorerClient
 
         private void OnSujetDropdownClicked(object sender, EventArgs e)
         {
-            UpdateSujets();
-            SujetListContainer.IsVisible = !SujetListContainer.IsVisible;
+            FermerClavier();
+            BasculerListe(SujetEntry);
         }
 
         private void OnSujetSelectionChanged(object sender, SelectionChangedEventArgs e)
         {
             if (e.CurrentSelection.FirstOrDefault() is string selection)
             {
-                _majProgrammatique = true;
-                SujetEntry.Text = selection;
-                _majProgrammatique = false;
-                SujetListContainer.IsVisible = false;
                 SujetCollectionView.SelectedItem = null;
-
-                // Déduire la famille si elle est vide (sans vider les champs ni rouvrir les listes)
-                _majProgrammatique = true;
-                var premierModele = _allModeles.FirstOrDefault(m => m.NomSujet == selection);
-                if (premierModele != null && string.IsNullOrEmpty(FamilleEntry.Text))
-                {
-                    FamilleEntry.Text = premierModele.NomFamille;
-                }
-                _majProgrammatique = false;
-                FamilleListContainer.IsVisible = false;
-                UpdateModeles();
-                ModeleListContainer.IsVisible = true;
-                RafraichirEtatInterface();
+                ChoisirSujet(selection);
             }
+        }
+
+        /// <summary>
+        /// Retient le sujet choisi puis ouvre la liste des modèles de ce sujet.
+        /// </summary>
+        /// <param name="sujet">Valeur exacte de la liste.</param>
+        private void ChoisirSujet(string sujet)
+        {
+            _dernierChoixSujet = sujet;
+            _majProgrammatique = true;
+            SujetEntry.Text = sujet;
+            _majProgrammatique = false;
+
+            // Déduire la famille si elle est vide (sans vider les champs ni rouvrir les listes)
+            _majProgrammatique = true;
+            var premierModele = _allModeles.FirstOrDefault(m => m.NomSujet == sujet);
+            if (premierModele != null && string.IsNullOrEmpty(FamilleEntry.Text))
+            {
+                FamilleEntry.Text = premierModele.NomFamille;
+            }
+
+            var famille = FamilleEntry.Text;
+            var modele = ModeleEntry.Text;
+            var homonymes = _allModeles.Where(m => m.Description == modele).ToList();
+            if (homonymes.Count > 0 && !homonymes.Any(m => m.NomSujet == sujet
+                    && (string.IsNullOrWhiteSpace(famille) || m.NomFamille == famille)))
+            {
+                ModeleEntry.Text = "";
+            }
+            _majProgrammatique = false;
+
+            FermerClavier();
+            OuvrirListe(ModeleEntry);
+            RafraichirEtatInterface();
         }
 
         // ============================================
@@ -641,42 +670,51 @@ namespace StlExplorerClient
         private void OnModeleTextChanged(object sender, TextChangedEventArgs e)
         {
             UpdateModeles(e.NewTextValue);
-            ModeleListContainer.IsVisible = !_majProgrammatique && !string.IsNullOrWhiteSpace(e.NewTextValue);
+            ActualiserListeSaisie(ModeleEntry, e.NewTextValue);
             LoadGalleryForModele(e.NewTextValue);
             RafraichirEtatInterface();
         }
 
         private void OnModeleDropdownClicked(object sender, EventArgs e)
         {
-            UpdateModeles();
-            ModeleListContainer.IsVisible = !ModeleListContainer.IsVisible;
+            FermerClavier();
+            BasculerListe(ModeleEntry);
         }
 
         private void OnModeleSelectionChanged(object sender, SelectionChangedEventArgs e)
         {
             if (e.CurrentSelection.FirstOrDefault() is string selection)
             {
-                _majProgrammatique = true;
-                ModeleEntry.Text = selection;
-                _majProgrammatique = false;
-                ModeleListContainer.IsVisible = false;
                 ModeleCollectionView.SelectedItem = null;
-
-                // Déduire Famille et Sujet si vides (sans vider les champs ni rouvrir les listes)
-                _majProgrammatique = true;
-                var modele = _allModeles.FirstOrDefault(m => m.Description == selection);
-                if (modele != null)
-                {
-                    if (string.IsNullOrEmpty(SujetEntry.Text)) SujetEntry.Text = modele.NomSujet;
-                    if (string.IsNullOrEmpty(FamilleEntry.Text)) FamilleEntry.Text = modele.NomFamille;
-                }
-                _majProgrammatique = false;
-                FamilleListContainer.IsVisible = false;
-                SujetListContainer.IsVisible = false;
-
-                LoadGalleryForModele(selection);
-                RafraichirEtatInterface();
+                ChoisirModele(selection);
             }
+        }
+
+        /// <summary>
+        /// Retient le modèle choisi, ferme les listes et charge son aperçu.
+        /// </summary>
+        /// <param name="nomModele">Valeur exacte de la liste.</param>
+        private void ChoisirModele(string nomModele)
+        {
+            _dernierChoixModele = nomModele;
+            _majProgrammatique = true;
+            ModeleEntry.Text = nomModele;
+            _majProgrammatique = false;
+
+            // Déduire Famille et Sujet si vides (sans vider les champs ni rouvrir les listes)
+            _majProgrammatique = true;
+            var modele = _allModeles.FirstOrDefault(m => m.Description == nomModele);
+            if (modele != null)
+            {
+                if (string.IsNullOrEmpty(SujetEntry.Text)) SujetEntry.Text = modele.NomSujet;
+                if (string.IsNullOrEmpty(FamilleEntry.Text)) FamilleEntry.Text = modele.NomFamille;
+            }
+            _majProgrammatique = false;
+
+            FermerClavier();
+            FermerListes();
+            LoadGalleryForModele(nomModele);
+            RafraichirEtatInterface();
         }
 
         // ============================================
@@ -1273,6 +1311,7 @@ namespace StlExplorerClient
             _pageActive = false;
             _reprendrePleinEcran = _pleinEcran && DeviceInfo.Platform == DevicePlatform.Android;
             _paysageAuDepart = EstPaysageTelephone;
+            FermerListes();
             QuitterPleinEcran();
         }
 
@@ -2107,7 +2146,7 @@ namespace StlExplorerClient
         private void OnFamilleClearClicked(object sender, EventArgs e)
         {
             FamilleEntry.Text = "";
-            FamilleListContainer.IsVisible = false;
+            if (!FamilleEntry.IsFocused) FamilleListContainer.IsVisible = false;
             ClearContenuPanels();
             RetourAuxImages();
         }
@@ -2115,7 +2154,7 @@ namespace StlExplorerClient
         private void OnSujetClearClicked(object sender, EventArgs e)
         {
             SujetEntry.Text = "";
-            SujetListContainer.IsVisible = false;
+            if (!SujetEntry.IsFocused) SujetListContainer.IsVisible = false;
             ClearContenuPanels();
             RetourAuxImages();
         }
@@ -2123,7 +2162,7 @@ namespace StlExplorerClient
         private void OnModeleClearClicked(object sender, EventArgs e)
         {
             ModeleEntry.Text = "";
-            ModeleListContainer.IsVisible = false;
+            if (!ModeleEntry.IsFocused) ModeleListContainer.IsVisible = false;
             ClearContenuPanels();
             RetourAuxImages();
         }

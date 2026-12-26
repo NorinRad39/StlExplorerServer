@@ -85,6 +85,9 @@ namespace StlExplorerClient
         private void EntrerPleinEcran()
         {
             if (_pleinEcran || !Viewer3DWebView.IsVisible) return;
+            FermerClavier();
+            FermerListes();
+            SortirModeRecherche();
             _pleinEcran = true;
 
             _margeSceneAvant = SceneColonne.Padding;

@@ -363,8 +363,12 @@
                                 IsVisible="False"
                                 Clicked="OnRetourImagesClicked" />
 
-                        <Button x:Name="BtnPleinEcran"
-                                ImageSource="plein_ecran.png"
+                        <ImageButton x:Name="BtnPleinEcran"
+                                Source="plein_ecran.png"
+                                Aspect="AspectFit"
+                                BorderColor="{StaticResource Rebord}"
+                                BorderWidth="1"
+                                CornerRadius="6"
                                 ToolTipProperties.Text="Plein écran"
                                 SemanticProperties.Description="Plein écran"
                                 BackgroundColor="#D91B1D1C"

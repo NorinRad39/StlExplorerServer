@@ -102,6 +102,7 @@ Update-Manifeste -Plateforme "windows" `
                  -Notes $Notes
 
 Remove-AnciensPaquets -Dossier $DossierWindows -Filtre "STLExplorerSetup-*.exe"
+Remove-AnciensPaquets -Dossier (Split-Path $setup) -Filtre "STLExplorerSetup-*.exe"
 
 Write-Etape "Termine"
 Write-Host "Les installations Windows proposeront la version $($infos.Version) a leur prochain demarrage."

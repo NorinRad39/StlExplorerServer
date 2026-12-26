@@ -136,7 +136,7 @@ namespace StlExplorerClient
         /// <param name="libelle">Texte d'info-bulle et de lecteur d'écran.</param>
         private void DecrireBoutonPleinEcran(string icone, string libelle)
         {
-            BtnPleinEcran.ImageSource = icone;
+            BtnPleinEcran.Source = icone;
             ToolTipProperties.SetText(BtnPleinEcran, libelle);
             SemanticProperties.SetDescription(BtnPleinEcran, libelle);
         }

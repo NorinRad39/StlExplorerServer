@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Mvc;
+using StlExplorerServer.Services;
 
 namespace StlExplorerServer.Controllers
 {
@@ -88,7 +89,7 @@ namespace StlExplorerServer.Controllers
                 if (string.IsNullOrWhiteSpace(relatif))
                     return NotFound("Le manifeste ne précise pas de fichier pour cette plateforme.");
 
-                var chemin = CombinerCheminSecurise(DossierMisesAJour, relatif);
+                var chemin = CheminsSecurises.Combiner(DossierMisesAJour, relatif);
                 if (chemin == null)
                     return BadRequest($"Chemin de paquet refusé : {relatif}");
 
@@ -113,29 +114,6 @@ namespace StlExplorerServer.Controllers
                 logger.LogError(ex, "Erreur lors de la distribution de la mise à jour {Plateforme}.", plateforme);
                 return StatusCode(500, $"Erreur interne : {ex.Message}");
             }
-        }
-
-        /// <summary>
-        /// Combine un chemin relatif issu du manifeste avec le dossier des mises à jour,
-        /// en refusant toute sortie de ce dossier (« .. », chemin absolu, lettre de lecteur).
-        /// </summary>
-        private static string? CombinerCheminSecurise(string racine, string cheminRelatif)
-        {
-            var segments = cheminRelatif
-                .Replace('\\', '/')
-                .Split('/', StringSplitOptions.RemoveEmptyEntries);
-
-            if (segments.Length == 0)
-                return null;
-
-            if (segments.Any(s => s == "." || s == ".." || s.Contains(':')))
-                return null;
-
-            var complet = Path.GetFullPath(Path.Combine(racine, Path.Combine(segments)));
-            var prefixeRacine = Path.GetFullPath(racine).TrimEnd(Path.DirectorySeparatorChar)
-                                + Path.DirectorySeparatorChar;
-
-            return complet.StartsWith(prefixeRacine, StringComparison.OrdinalIgnoreCase) ? complet : null;
         }
     }
 }

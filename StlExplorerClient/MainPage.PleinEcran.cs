@@ -50,7 +50,7 @@ namespace StlExplorerClient
         {
             AppliquerBordABord(_pleinEcran && EstPaysageTelephone);
             var visibles = Viewer3DWebView.IsVisible && !(_pleinEcran && EstPaysageTelephone);
-            BtnRetourImages.IsVisible = visibles;
+            BtnRetourImages.IsVisible = visibles && !_pleinEcran;
             BtnPleinEcran.IsVisible = visibles
                 && (DeviceInfo.Platform == DevicePlatform.WinUI || DeviceInfo.Platform == DevicePlatform.Android);
         }
@@ -96,7 +96,7 @@ namespace StlExplorerClient
             ApercuBorder.StrokeThickness = 0;
             ApercuBorder.StrokeShape = new Microsoft.Maui.Controls.Shapes.Rectangle();
             EtendreScene();
-            BtnPleinEcran.Text = "Quitter le plein écran";
+            DecrireBoutonPleinEcran("reduire_ecran.png", "Quitter le plein écran (Échap)");
 
 #if WINDOWS
             BrancherEchapViewer3D();
@@ -122,8 +122,20 @@ namespace StlExplorerClient
             Grid.SetColumnSpan(SceneColonne, 1);
             AfficherHabillage(true);
             AdapterDisposition();
-            BtnPleinEcran.Text = "Plein écran";
+            DecrireBoutonPleinEcran("plein_ecran.png", "Plein écran");
             ActualiserBoutonsViewer();
+        }
+
+        /// <summary>
+        /// Change l'icône et le libellé d'accessibilité du bouton de plein écran.
+        /// </summary>
+        /// <param name="icone">Nom de l'image à afficher.</param>
+        /// <param name="libelle">Texte d'info-bulle et de lecteur d'écran.</param>
+        private void DecrireBoutonPleinEcran(string icone, string libelle)
+        {
+            BtnPleinEcran.ImageSource = icone;
+            ToolTipProperties.SetText(BtnPleinEcran, libelle);
+            SemanticProperties.SetDescription(BtnPleinEcran, libelle);
         }
 
         /// <summary>

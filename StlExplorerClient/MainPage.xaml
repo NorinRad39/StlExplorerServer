@@ -364,11 +364,16 @@
                                 Clicked="OnRetourImagesClicked" />
 
                         <Button x:Name="BtnPleinEcran"
-                                Text="Plein écran"
+                                ImageSource="plein_ecran.png"
+                                ToolTipProperties.Text="Plein écran"
+                                SemanticProperties.Description="Plein écran"
                                 BackgroundColor="#D91B1D1C"
+                                WidthRequest="44"
+                                HeightRequest="44"
+                                Padding="10"
                                 HorizontalOptions="End"
                                 VerticalOptions="End"
-                                Margin="0,0,12,40"
+                                Margin="0,0,12,12"
                                 IsVisible="False"
                                 Clicked="OnPleinEcranClicked" />
 

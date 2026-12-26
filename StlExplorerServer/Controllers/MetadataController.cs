@@ -158,12 +158,21 @@ namespace StlExplorerServer.Controllers
         /// Le chemin est passé en paramètre de requête (URL-encodé).
         /// </summary>
         /// <param name="chemin">Chemin absolu (UNC ou local) vers le fichier image.</param>
+        /// <param name="configuration">Configuration donnant les racines autorisées.</param>
         /// <returns>Le fichier image en streaming HTTP.</returns>
         [HttpGet("image")]
-        public IActionResult GetImage([FromQuery] string chemin)
+        public IActionResult GetImage(
+            [FromQuery] string chemin,
+            [FromServices] Microsoft.Extensions.Configuration.IConfiguration configuration)
         {
             if (string.IsNullOrWhiteSpace(chemin))
                 return BadRequest("Le paramètre 'chemin' est requis.");
+
+            var extension = Path.GetExtension(chemin).ToLowerInvariant();
+            if (extension is not (".jpg" or ".jpeg" or ".png" or ".gif" or ".bmp" or ".webp")
+                || !CheminsSecurises.EstAutorise(configuration, chemin))
+                return NotFound("Image introuvable.");
+            chemin = Path.GetFullPath(chemin);
 
             if (!System.IO.File.Exists(chemin))
             {
@@ -171,7 +180,7 @@ namespace StlExplorerServer.Controllers
                 return NotFound($"Image introuvable : {chemin}");
             }
 
-            var contentType = System.IO.Path.GetExtension(chemin).ToLowerInvariant() switch
+            var contentType = extension switch
             {
                 ".jpg" or ".jpeg" => "image/jpeg",
                 ".png" => "image/png",
@@ -200,6 +209,11 @@ namespace StlExplorerServer.Controllers
                 string.IsNullOrWhiteSpace(requete.NomModele))
                 return BadRequest("Les 3 champs (Famille, Sujet, Modèle) sont requis.");
 
+            if (!CheminsSecurises.EstNomSimple(requete.NomFamille) ||
+                !CheminsSecurises.EstNomSimple(requete.NomSujet) ||
+                !CheminsSecurises.EstNomSimple(requete.NomModele))
+                return BadRequest("Les noms ne doivent contenir ni « / » ni « \\ », et ne peuvent pas être « . » ou « .. ».");
+
             try
             {
                 var roots = configuration.GetSection("ScannerSettings:RootDirectories").Get<string[]>();
@@ -207,6 +221,10 @@ namespace StlExplorerServer.Controllers
                     return BadRequest("Aucun dossier racine configuré.");
 
                 var cheminDossier = System.IO.Path.Combine(roots[0], requete.NomFamille, requete.NomSujet, requete.NomModele);
+
+                if (!CheminsSecurises.EstAutorise(configuration, cheminDossier))
+                    return BadRequest("Le dossier racine configuré est hors des emplacements autorisés.");
+                cheminDossier = System.IO.Path.GetFullPath(cheminDossier);
 
                 if (repository.GetModeleByChemin(cheminDossier) != null)
                     return Conflict("Ce modèle existe déjà en base de données.");
@@ -263,7 +281,8 @@ namespace StlExplorerServer.Controllers
         public async Task<IActionResult> UploadFichiers(
             int modeleId,
             [FromForm] List<IFormFile> fichiers,
-            [FromServices] StlExplorerServer.Repositories.IMetadonneesRepository repository)
+            [FromServices] StlExplorerServer.Repositories.IMetadonneesRepository repository,
+            [FromServices] Microsoft.Extensions.Configuration.IConfiguration configuration)
         {
             var modele = repository.GetModeleById(modeleId);
             if (modele == null)
@@ -271,6 +290,9 @@ namespace StlExplorerServer.Controllers
 
             if (string.IsNullOrWhiteSpace(modele.CheminDossier))
                 return BadRequest("Le modèle n'a pas de chemin de dossier.");
+
+            if (!CheminsSecurises.EstAutorise(configuration, modele.CheminDossier))
+                return BadRequest("Le dossier du modèle est hors des racines autorisées.");
 
             if (fichiers == null || fichiers.Count == 0)
                 return BadRequest("Aucun fichier envoyé.");
@@ -280,9 +302,18 @@ namespace StlExplorerServer.Controllers
                 var extensionsImages = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
                     { ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp" };
 
+                var cibles = new List<(IFormFile Fichier, string Chemin)>();
                 foreach (var fichier in fichiers)
                 {
-                    var cheminFichier = System.IO.Path.Combine(modele.CheminDossier, fichier.FileName);
+                    var nom = fichier.FileName.Replace('\\', '/').Split('/').Last();
+                    var chemin = CheminsSecurises.Combiner(modele.CheminDossier, nom);
+                    if (chemin == null)
+                        return BadRequest($"Nom de fichier refusé : {fichier.FileName}");
+                    cibles.Add((fichier, chemin));
+                }
+
+                foreach (var (fichier, cheminFichier) in cibles)
+                {
                     using var stream = new FileStream(cheminFichier, FileMode.Create);
                     await fichier.CopyToAsync(stream);
 
@@ -322,7 +353,8 @@ namespace StlExplorerServer.Controllers
             int modeleId,
             [FromForm] List<IFormFile> fichiers,
             [FromForm] List<string> cheminsRelatifs,
-            [FromServices] StlExplorerServer.Repositories.IMetadonneesRepository repository)
+            [FromServices] StlExplorerServer.Repositories.IMetadonneesRepository repository,
+            [FromServices] Microsoft.Extensions.Configuration.IConfiguration configuration)
         {
             var modele = repository.GetModeleById(modeleId);
             if (modele == null)
@@ -331,17 +363,20 @@ namespace StlExplorerServer.Controllers
             if (string.IsNullOrWhiteSpace(modele.CheminDossier))
                 return BadRequest("Le modèle n'a pas de chemin de dossier.");
 
+            if (!CheminsSecurises.EstAutorise(configuration, modele.CheminDossier))
+                return BadRequest("Le dossier du modèle est hors des racines autorisées.");
+
             if (fichiers == null || fichiers.Count == 0)
                 return BadRequest("Aucun fichier envoyé.");
 
             try
             {
                 var racine = Path.GetFullPath(modele.CheminDossier);
-                Directory.CreateDirectory(racine);
 
                 var extensionsImages = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
                     { ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp" };
 
+                var cibles = new List<(IFormFile Fichier, string Chemin)>();
                 for (int i = 0; i < fichiers.Count; i++)
                 {
                     var fichier = fichiers[i];
@@ -351,10 +386,16 @@ namespace StlExplorerServer.Controllers
                         ? cheminsRelatifs[i]
                         : fichier.FileName;
 
-                    var cheminFichier = CombinerCheminSecurise(racine, relatif);
+                    var cheminFichier = CheminsSecurises.Combiner(racine, relatif);
                     if (cheminFichier == null)
                         return BadRequest($"Chemin relatif refusé : {relatif}");
+                    cibles.Add((fichier, cheminFichier));
+                }
 
+                Directory.CreateDirectory(racine);
+
+                foreach (var (fichier, cheminFichier) in cibles)
+                {
                     var dossierCible = Path.GetDirectoryName(cheminFichier);
                     if (!string.IsNullOrEmpty(dossierCible))
                         Directory.CreateDirectory(dossierCible);
@@ -383,32 +424,6 @@ namespace StlExplorerServer.Controllers
         }
 
         /// <summary>
-        /// Combine un chemin relatif reçu du client avec la racine du dossier du modèle, en refusant
-        /// toute tentative de sortie de ce dossier (« .. », chemin absolu, lettre de lecteur).
-        /// </summary>
-        /// <returns>Le chemin absolu du fichier, ou <c>null</c> si le chemin relatif est refusé.</returns>
-        private static string? CombinerCheminSecurise(string racine, string cheminRelatif)
-        {
-            if (string.IsNullOrWhiteSpace(cheminRelatif))
-                return null;
-
-            var segments = cheminRelatif
-                .Replace('\\', '/')
-                .Split('/', StringSplitOptions.RemoveEmptyEntries);
-
-            if (segments.Length == 0)
-                return null;
-
-            if (segments.Any(s => s == "." || s == ".." || s.Contains(':')))
-                return null;
-
-            var complet = Path.GetFullPath(Path.Combine(racine, Path.Combine(segments)));
-            var prefixeRacine = racine.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-
-            return complet.StartsWith(prefixeRacine, StringComparison.OrdinalIgnoreCase) ? complet : null;
-        }
-
-        /// <summary>
         /// Réindexe les images d'un modèle en parcourant son dossier et ses sous-dossiers.
         /// À appeler après une copie de fichiers réalisée en dehors de l'API (copie réseau directe
         /// depuis le client Windows vers le partage du NAS).
@@ -416,13 +431,16 @@ namespace StlExplorerServer.Controllers
         [HttpPost("reindexerModele/{id}")]
         public IActionResult ReindexerModele(
             int id,
-            [FromServices] StlExplorerServer.Repositories.IMetadonneesRepository repository)
+            [FromServices] StlExplorerServer.Repositories.IMetadonneesRepository repository,
+            [FromServices] Microsoft.Extensions.Configuration.IConfiguration configuration)
         {
             var modele = repository.GetModeleById(id);
             if (modele == null)
                 return NotFound("Modèle introuvable.");
 
-            if (string.IsNullOrWhiteSpace(modele.CheminDossier) || !Directory.Exists(modele.CheminDossier))
+            if (string.IsNullOrWhiteSpace(modele.CheminDossier)
+                || !CheminsSecurises.EstAutorise(configuration, modele.CheminDossier)
+                || !Directory.Exists(modele.CheminDossier))
                 return NotFound("Dossier introuvable sur le disque.");
 
             try
@@ -505,11 +523,14 @@ namespace StlExplorerServer.Controllers
         [HttpGet("modele/{id}/contenu")]
         public IActionResult GetContenuModele(
             int id,
-            [FromServices] StlExplorerServer.Repositories.IMetadonneesRepository repository)
+            [FromServices] StlExplorerServer.Repositories.IMetadonneesRepository repository,
+            [FromServices] Microsoft.Extensions.Configuration.IConfiguration configuration)
         {
             var modele = repository.GetModeleById(id);
             if (modele == null) return NotFound();
-            if (string.IsNullOrWhiteSpace(modele.CheminDossier) || !Directory.Exists(modele.CheminDossier))
+            if (string.IsNullOrWhiteSpace(modele.CheminDossier)
+                || !CheminsSecurises.EstAutorise(configuration, modele.CheminDossier)
+                || !Directory.Exists(modele.CheminDossier))
                 return NotFound("Dossier introuvable sur le disque.");
 
             var extensions3D = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -570,22 +591,32 @@ namespace StlExplorerServer.Controllers
             int id,
             [FromQuery] string nom,
             [FromQuery] string? archive,
-            [FromServices] StlExplorerServer.Repositories.IMetadonneesRepository repository)
+            [FromServices] StlExplorerServer.Repositories.IMetadonneesRepository repository,
+            [FromServices] Microsoft.Extensions.Configuration.IConfiguration configuration)
         {
             var modele = repository.GetModeleById(id);
             if (modele == null) return NotFound();
             if (string.IsNullOrWhiteSpace(modele.CheminDossier))
                 return BadRequest("Le modèle n'a pas de chemin de dossier.");
+            if (!CheminsSecurises.EstAutorise(configuration, modele.CheminDossier))
+                return NotFound("Dossier introuvable sur le disque.");
 
             if (string.IsNullOrWhiteSpace(archive))
             {
-                var chemin = Path.Combine(modele.CheminDossier, nom);
+                var chemin = CheminsSecurises.Combiner(modele.CheminDossier, nom);
+                if (chemin == null)
+                    return BadRequest("Nom de fichier refusé.");
                 if (!System.IO.File.Exists(chemin))
                     return NotFound("Fichier 3D introuvable.");
-                return PhysicalFile(chemin, "application/octet-stream", nom, enableRangeProcessing: true);
+                return PhysicalFile(chemin, "application/octet-stream", Path.GetFileName(chemin), enableRangeProcessing: true);
             }
 
-            var cheminArchive = Path.Combine(modele.CheminDossier, archive);
+            if (!CheminsSecurises.EstNomSimple(archive))
+                return BadRequest("Nom d'archive refusé.");
+
+            var cheminArchive = CheminsSecurises.Combiner(modele.CheminDossier, archive);
+            if (cheminArchive == null)
+                return BadRequest("Nom d'archive refusé.");
             if (!System.IO.File.Exists(cheminArchive))
                 return NotFound("Archive introuvable.");
 
@@ -662,20 +693,29 @@ namespace StlExplorerServer.Controllers
         public IActionResult RenommerModele(
             int id,
             [FromBody] RenommerModeleRequete requete,
-            [FromServices] StlExplorerServer.Repositories.IMetadonneesRepository repository)
+            [FromServices] StlExplorerServer.Repositories.IMetadonneesRepository repository,
+            [FromServices] Microsoft.Extensions.Configuration.IConfiguration configuration)
         {
             if (string.IsNullOrWhiteSpace(requete.NouveauNom))
                 return BadRequest("Le nouveau nom est requis.");
+
+            if (!CheminsSecurises.EstNomSimple(requete.NouveauNom))
+                return BadRequest("Le nom ne doit contenir ni « / » ni « \\ », et ne peut pas être « . » ou « .. ».");
 
             var modele = repository.GetModeleById(id);
             if (modele == null) return NotFound();
             if (string.IsNullOrWhiteSpace(modele.CheminDossier))
                 return BadRequest("Le modèle n'a pas de chemin de dossier.");
 
+            if (!CheminsSecurises.EstAutorise(configuration, modele.CheminDossier))
+                return BadRequest("Le dossier du modèle est hors des racines autorisées.");
+
             var dossierParent = Path.GetDirectoryName(modele.CheminDossier);
             if (dossierParent == null) return BadRequest("Chemin parent introuvable.");
 
-            var nouveauChemin = Path.Combine(dossierParent, requete.NouveauNom);
+            var nouveauChemin = CheminsSecurises.Combiner(dossierParent, requete.NouveauNom);
+            if (nouveauChemin == null)
+                return BadRequest("Nouveau nom refusé.");
             if (Directory.Exists(nouveauChemin))
                 return Conflict("Un dossier avec ce nom existe déjà.");
 
@@ -726,6 +766,18 @@ namespace StlExplorerServer.Controllers
             [FromBody] string[] directories,
             [FromServices] Microsoft.Extensions.Configuration.IConfiguration configuration)
         {
+            if (directories.Any(string.IsNullOrWhiteSpace))
+                return BadRequest("Un dossier racine est vide.");
+
+            var refuses = directories
+                .Where(d => !CheminsSecurises.EstRacineAutorisee(configuration, d))
+                .ToList();
+            if (refuses.Count > 0)
+                return BadRequest(
+                    $"Dossiers racines refusés : {string.Join(", ", refuses)}. "
+                    + "Chaque dossier doit être un sous-dossier de : "
+                    + $"{string.Join(", ", CheminsSecurises.BasesAutorisees(configuration))}.");
+
             try
             {
                 var overrideDir = System.IO.Path.Combine(System.IO.Directory.GetCurrentDirectory(), "config");
@@ -741,7 +793,7 @@ namespace StlExplorerServer.Controllers
 
                 var arrayNode = new System.Text.Json.Nodes.JsonArray();
                 foreach (var dir in directories)
-                    arrayNode.Add(dir);
+                    arrayNode.Add(Path.GetFullPath(dir));
 
                 jsonNode["ScannerSettings"]!["RootDirectories"] = arrayNode;
 

@@ -106,6 +106,8 @@ namespace StlExplorerClient
                 Grid.SetRow(SceneColonne, 0); Grid.SetColumn(SceneColonne, 0);
                 Grid.SetRow(NavColonne, 1); Grid.SetColumn(NavColonne, 0);
             }
+
+            if (_pleinEcran) EtendreScene();
         }
 
         /// <summary>
@@ -1263,6 +1265,7 @@ namespace StlExplorerClient
         {
             base.OnDisappearing();
             _pageActive = false;
+            QuitterPleinEcran();
         }
 
 #if WINDOWS
@@ -1288,6 +1291,21 @@ namespace StlExplorerClient
         private void OnClavierWindows(object sender, Microsoft.UI.Xaml.Input.KeyRoutedEventArgs e)
         {
             if (!_pageActive) return;
+
+            if (_pleinEcran)
+            {
+                if (e.Key == Windows.System.VirtualKey.Escape)
+                {
+                    QuitterPleinEcran();
+                    e.Handled = true;
+                }
+                else if (e.Key is Windows.System.VirtualKey.Left or Windows.System.VirtualKey.Right
+                         or Windows.System.VirtualKey.Up or Windows.System.VirtualKey.Down)
+                {
+                    e.Handled = true;
+                }
+                return;
+            }
 
             // Ne pas voler les flèches à la saisie de texte (déplacement du curseur dans les champs)
             if (e.OriginalSource is Microsoft.UI.Xaml.Controls.TextBox)
@@ -1425,6 +1443,7 @@ namespace StlExplorerClient
         /// </summary>
         private async void OnDossierDrop(object? sender, DropEventArgs e)
         {
+            QuitterPleinEcran();
             SurlignerZoneDepot(false);
 #if WINDOWS
             var natif = e.PlatformArgs?.DragEventArgs;
@@ -2158,6 +2177,7 @@ namespace StlExplorerClient
             Viewer3DWebView.IsVisible = true;
             ImageNavPanel.IsVisible = false;
             BtnRetourImages.IsVisible = true;
+            BtnPleinEcran.IsVisible = DeviceInfo.Platform == DevicePlatform.WinUI || DeviceInfo.Platform == DevicePlatform.Android;
 
 #if ANDROID
             // Le handler natif peut n'exister qu'une fois la WebView affichée.
@@ -2252,11 +2272,13 @@ namespace StlExplorerClient
 
         private void RetourAuxImages()
         {
+            QuitterPleinEcran();
             if (!_viewer3DVisible) return;
             Viewer3DWebView.IsVisible = false;
             ModeleImage.IsVisible = true;
             ImageNavPanel.IsVisible = true;
             BtnRetourImages.IsVisible = false;
+            BtnPleinEcran.IsVisible = false;
             _viewer3DVisible = false;
         }
 

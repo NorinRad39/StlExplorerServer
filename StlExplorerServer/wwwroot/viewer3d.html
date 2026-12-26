@@ -12,19 +12,24 @@ html, body {
   overscroll-behavior: none;
 }
 canvas { display: block; touch-action: none; }
-#info { position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%);
+#info { position: absolute; bottom: 8px; left: 8px; right: 8px;
         color: #9AA39D; font-family: sans-serif; font-size: 12px; pointer-events: none;
-        text-align: center; max-width: 95%; }
+        text-align: center; }
 /* Bascule des couleurs : visible seulement pour les fichiers 3MF. */
 #btn-couleurs { position: absolute; top: 8px; right: 8px; padding: 6px 10px;
         border: 1px solid #3A403C; border-radius: 6px; background: #222624;
         color: #C9D1CC; font-family: sans-serif; font-size: 12px; cursor: pointer; }
 #btn-couleurs[hidden] { display: none; }
+#btn-vue { position: absolute; top: 72px; left: 8px; padding: 6px 10px;
+        border: 1px solid #3A403C; border-radius: 6px; background: #222624;
+        color: #C9D1CC; font-family: sans-serif; font-size: 12px; cursor: pointer; }
+#btn-vue[hidden] { display: none; }
 </style>
 </head>
 <body>
 <div id="info">Chargement du visualiseur 3D...</div>
 <button id="btn-couleurs" type="button" hidden>Couleurs : activees</button>
+<button id="btn-vue" type="button" hidden>Vue : surface</button>
 <script>
   // ------------------------------------------------------------------
   // Journal du viewer.
@@ -80,6 +85,12 @@ canvas { display: block; touch-action: none; }
   window.loadModel = function (url, extension) {
     window.__pendingModel = { url: url, extension: extension };
   };
+
+  window.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && window.chrome && window.chrome.webview) {
+      window.chrome.webview.postMessage('echap');
+    }
+  });
 </script>
 <script type="module">
 // Three.js est heberge par le serveur (wwwroot/vendor/three) et non plus charge
@@ -104,7 +115,7 @@ try {
   reportLog('WebGL indisponible sur cet appareil : ' + e.message, true);
   throw e;
 }
-renderer.setPixelRatio(window.devicePixelRatio || 1);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
 document.body.appendChild(renderer.domElement);
 
 // ------------------------------------------------------------------
@@ -127,6 +138,7 @@ function ajusterTaille() {
   largeurCourante = largeur;
   hauteurCourante = hauteur;
   camera.aspect = largeur / hauteur;
+  camera.zoom = Math.min(1, camera.aspect * 1.25);
   camera.updateProjectionMatrix();
   renderer.setSize(largeur, hauteur);
   return true;
@@ -141,16 +153,294 @@ if (typeof ResizeObserver !== 'undefined') {
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 
-scene.add(new THREE.AmbientLight(0xffffff, 0.6));
-const d1 = new THREE.DirectionalLight(0xffffff, 1.2);
-d1.position.set(1, 2, 3);
-scene.add(d1);
-const d2 = new THREE.DirectionalLight(0xffffff, 0.4);
-d2.position.set(-2, -1, -1);
-scene.add(d2);
+const mobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+const SEUIL_LISSAGE = mobile ? 500000 : 2000000;
+const ANGLE_PLI = 40;
+const VALENCE_MAX = 64;
+const TAILLE_OMBRE = 512;
+const EXTENSIONS_Z_VERS_HAUT = ['.stl', '.3mf'];
+
+renderer.toneMapping = THREE.NeutralToneMapping;
+renderer.toneMappingExposure = 1.05;
+
+function creerEnvironnement() {
+  const studio = new THREE.Scene();
+  studio.add(new THREE.Mesh(new THREE.BoxGeometry(20, 20, 20),
+    new THREE.MeshBasicMaterial({ color: new THREE.Color(0.16, 0.17, 0.18), side: THREE.BackSide })));
+  const ajouterPanneau = function (teinte, intensite, largeur, hauteur, x, y, z) {
+    const panneau = new THREE.Mesh(new THREE.PlaneGeometry(largeur, hauteur),
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(teinte).multiplyScalar(intensite), side: THREE.DoubleSide }));
+    panneau.position.set(x, y, z);
+    panneau.lookAt(0, 0, 0);
+    studio.add(panneau);
+  };
+  ajouterPanneau(0xffffff, 4, 8, 8, 0, 9, 1);
+  ajouterPanneau(0xfff2e6, 2.2, 4, 10, -9, 2, 3);
+  ajouterPanneau(0xe6f0ff, 1.2, 3, 8, 9, 1, 2);
+  ajouterPanneau(0xffffff, 3, 10, 2, 2, 3, -9);
+  const generateur = new THREE.PMREMGenerator(renderer);
+  const cible = generateur.fromScene(studio, 0.04);
+  studio.traverse(c => { if (c.isMesh) { c.geometry.dispose(); c.material.dispose(); } });
+  generateur.dispose();
+  return cible.texture;
+}
+
+scene.environment = creerEnvironnement();
+scene.environmentIntensity = 0.9;
+
+scene.add(camera);
+function ajouterLumiereCamera(teinte, intensite, x, y, z) {
+  const lumiere = new THREE.DirectionalLight(teinte, intensite);
+  lumiere.position.set(x, y, z);
+  camera.add(lumiere, lumiere.target);
+}
+ajouterLumiereCamera(0xffffff, 1.6, -1, 1.2, 1);
+ajouterLumiereCamera(0xdfe9ff, 0.5, 1.5, 0.2, 0.8);
+ajouterLumiereCamera(0xffffff, 1.2, 0.8, 1, -1.5);
+
+const cibleOmbre = new THREE.WebGLRenderTarget(TAILLE_OMBRE, TAILLE_OMBRE);
+const cibleFlou = new THREE.WebGLRenderTarget(TAILLE_OMBRE, TAILLE_OMBRE, { depthBuffer: false });
+const cameraOmbre = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const materiauOmbre = new THREE.ShaderMaterial({
+  side: THREE.DoubleSide,
+  vertexShader: 'varying float vHauteur; void main() { gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); vHauteur = gl_Position.z * 0.5 + 0.5; }',
+  fragmentShader: 'varying float vHauteur; void main() { float a = 1.0 - clamp(vHauteur, 0.0, 1.0); gl_FragColor = vec4(0.0, 0.0, 0.0, a * a); }'
+});
+const materiauFlou = new THREE.ShaderMaterial({
+  depthTest: false,
+  depthWrite: false,
+  uniforms: { source: { value: null }, pas: { value: new THREE.Vector2() } },
+  vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
+  fragmentShader: [
+    'uniform sampler2D source; uniform vec2 pas; varying vec2 vUv;',
+    'void main() {',
+    '  float a = texture2D(source, vUv).a * 0.227027;',
+    '  a += (texture2D(source, vUv + pas).a + texture2D(source, vUv - pas).a) * 0.1945946;',
+    '  a += (texture2D(source, vUv + pas * 2.0).a + texture2D(source, vUv - pas * 2.0).a) * 0.1216216;',
+    '  a += (texture2D(source, vUv + pas * 3.0).a + texture2D(source, vUv - pas * 3.0).a) * 0.054054;',
+    '  a += (texture2D(source, vUv + pas * 4.0).a + texture2D(source, vUv - pas * 4.0).a) * 0.016216;',
+    '  gl_FragColor = vec4(0.0, 0.0, 0.0, a);',
+    '}'
+  ].join('\n')
+});
+const sceneFlou = new THREE.Scene();
+const quadFlou = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), materiauFlou);
+quadFlou.frustumCulled = false;
+sceneFlou.add(quadFlou);
+
+function creerTextureHalo() {
+  const toile = document.createElement('canvas');
+  toile.width = toile.height = 256;
+  const dessin = toile.getContext('2d');
+  const degrade = dessin.createRadialGradient(128, 128, 0, 128, 128, 128);
+  degrade.addColorStop(0, 'rgba(150,165,158,0.30)');
+  degrade.addColorStop(1, 'rgba(150,165,158,0)');
+  dessin.fillStyle = degrade;
+  dessin.fillRect(0, 0, 256, 256);
+  const texture = new THREE.CanvasTexture(toile);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+function creerPlanSol(texture, ordre, opacite) {
+  const geometrie = new THREE.PlaneGeometry(1, 1);
+  geometrie.rotateX(-Math.PI / 2);
+  const plan = new THREE.Mesh(geometrie, new THREE.MeshBasicMaterial(
+    { map: texture, transparent: true, depthWrite: false, opacity: opacite, toneMapped: false }));
+  plan.renderOrder = ordre;
+  return plan;
+}
+
+const sol = new THREE.Group();
+const halo = creerPlanSol(creerTextureHalo(), 1, 1);
+const ombre = creerPlanSol(cibleOmbre.texture, 2, 0.8);
+const uvOmbre = ombre.geometry.attributes.uv;
+for (let i = 0; i < uvOmbre.count; i++) uvOmbre.setY(i, 1 - uvOmbre.getY(i));
+halo.scale.set(1.5, 1, 1.5);
+sol.add(halo, ombre);
+sol.visible = false;
+scene.add(sol);
+
+const conteneur = new THREE.Group();
+scene.add(conteneur);
+
+function flouter(source, destination, x, y) {
+  materiauFlou.uniforms.source.value = source.texture;
+  materiauFlou.uniforms.pas.value.set(x / TAILLE_OMBRE, y / TAILLE_OMBRE);
+  renderer.setRenderTarget(destination);
+  renderer.render(sceneFlou, cameraOmbre);
+}
+
+function calculerOmbre(taille, maxDim) {
+  const emprise = (Math.max(taille.x, taille.z) || maxDim) * 1.5;
+  const hauteur = Math.max(taille.y, maxDim * 0.01);
+  const bas = -taille.y / 2;
+  cameraOmbre.left = cameraOmbre.bottom = -emprise / 2;
+  cameraOmbre.right = cameraOmbre.top = emprise / 2;
+  cameraOmbre.far = hauteur * 1.01;
+  cameraOmbre.position.set(0, bas - hauteur * 0.005, 0);
+  cameraOmbre.up.set(0, 0, 1);
+  cameraOmbre.lookAt(0, hauteur, 0);
+  cameraOmbre.updateProjectionMatrix();
+
+  const fond = scene.background;
+  scene.background = null;
+  scene.overrideMaterial = materiauOmbre;
+  sol.visible = false;
+  renderer.setClearColor(0x000000, 0);
+  renderer.setRenderTarget(cibleOmbre);
+  renderer.clear();
+  renderer.render(scene, cameraOmbre);
+  scene.overrideMaterial = null;
+  scene.background = fond;
+
+  for (const rayon of [4, 2]) {
+    flouter(cibleOmbre, cibleFlou, rayon, 0);
+    flouter(cibleFlou, cibleOmbre, 0, rayon);
+  }
+  renderer.setRenderTarget(null);
+
+  sol.position.y = bas - maxDim * 0.001;
+  sol.scale.set(emprise, 1, emprise);
+  sol.visible = true;
+}
+
+function compterTriangles(objet) {
+  let total = 0;
+  objet.traverse(c => {
+    if (c.isMesh) total += (c.geometry.index || c.geometry.attributes.position).count / 3;
+  });
+  return total;
+}
+
+function lisserNormales(geometry) {
+  const positions = geometry.attributes.position.array;
+  const nombre = geometry.attributes.position.count;
+  const bits = new Uint32Array(positions.buffer, positions.byteOffset, nombre * 3);
+  let taille = 1;
+  while (taille < nombre * 2) taille *= 2;
+  const table = new Int32Array(taille).fill(-1);
+  const soudure = new Int32Array(nombre);
+  const suivant = new Int32Array(nombre);
+  const tete = new Int32Array(nombre).fill(-1);
+  const valence = new Int32Array(nombre);
+
+  for (let i = 0; i < nombre; i++) {
+    const a = bits[i * 3], b = bits[i * 3 + 1], c = bits[i * 3 + 2];
+    let h = Math.imul(a, 73856093) ^ Math.imul(b, 19349663) ^ Math.imul(c, 83492791);
+    h = Math.imul(h ^ (h >>> 16), 0x45d9f3b);
+    let place = (h ^ (h >>> 16)) & (taille - 1);
+    while (table[place] !== -1) {
+      const j = table[place] * 3;
+      if (bits[j] === a && bits[j + 1] === b && bits[j + 2] === c) break;
+      place = (place + 1) & (taille - 1);
+    }
+    if (table[place] === -1) table[place] = i;
+    const r = table[place];
+    soudure[i] = r;
+    suivant[i] = tete[r];
+    tete[r] = i;
+    valence[r]++;
+  }
+
+  const triangles = nombre / 3;
+  const unitaires = new Float32Array(triangles * 3);
+  const aires = new Float32Array(triangles);
+  for (let t = 0; t < triangles; t++) {
+    const p = t * 9;
+    const ux = positions[p + 3] - positions[p], uy = positions[p + 4] - positions[p + 1], uz = positions[p + 5] - positions[p + 2];
+    const vx = positions[p + 6] - positions[p], vy = positions[p + 7] - positions[p + 1], vz = positions[p + 8] - positions[p + 2];
+    const x = uy * vz - uz * vy, y = uz * vx - ux * vz, z = ux * vy - uy * vx;
+    const longueur = Math.sqrt(x * x + y * y + z * z);
+    aires[t] = longueur;
+    if (longueur > 0) {
+      unitaires[t * 3] = x / longueur;
+      unitaires[t * 3 + 1] = y / longueur;
+      unitaires[t * 3 + 2] = z / longueur;
+    }
+  }
+
+  const normales = new Float32Array(nombre * 3);
+  const cosPli = Math.cos(THREE.MathUtils.degToRad(ANGLE_PLI));
+  for (let i = 0; i < nombre; i++) {
+    const f = ((i / 3) | 0) * 3;
+    const fx = unitaires[f], fy = unitaires[f + 1], fz = unitaires[f + 2];
+    const r = soudure[i];
+    let x = 0, y = 0, z = 0;
+    if (valence[r] <= VALENCE_MAX) {
+      for (let j = tete[r]; j !== -1; j = suivant[j]) {
+        const g = (j / 3) | 0;
+        const gx = unitaires[g * 3], gy = unitaires[g * 3 + 1], gz = unitaires[g * 3 + 2];
+        if (fx * gx + fy * gy + fz * gz >= cosPli) {
+          x += gx * aires[g];
+          y += gy * aires[g];
+          z += gz * aires[g];
+        }
+      }
+    }
+    const longueur = Math.sqrt(x * x + y * y + z * z);
+    normales[i * 3] = longueur > 0 ? x / longueur : fx;
+    normales[i * 3 + 1] = longueur > 0 ? y / longueur : fy;
+    normales[i * 3 + 2] = longueur > 0 ? z / longueur : fz;
+  }
+  geometry.setAttribute('normal', new THREE.BufferAttribute(normales, 3));
+}
+
+function appliquerNormales(objet, extension) {
+  const lisser = compterTriangles(objet) <= SEUIL_LISSAGE;
+  const traitees = new Map();
+  objet.traverse(c => {
+    if (!c.isMesh) return;
+    const origine = c.geometry;
+    let geometry = traitees.get(origine);
+    if (!geometry) {
+      geometry = origine;
+      const normalesDuFichier = extension === '.obj' && geometry.attributes.normal;
+      if (!normalesDuFichier && lisser) {
+        if (geometry.index) {
+          geometry = geometry.toNonIndexed();
+          origine.dispose();
+        }
+        lisserNormales(geometry);
+      } else if (!normalesDuFichier && !geometry.index) {
+        geometry.computeVertexNormals();
+      }
+      traitees.set(origine, geometry);
+    }
+    c.geometry = geometry;
+    c.userData.plat = !lisser && Boolean(geometry.index);
+  });
+  return lisser;
+}
+
+function convertirMateriau(origine, plat) {
+  const satine = new THREE.MeshStandardMaterial({
+    color: origine.color,
+    map: origine.map,
+    vertexColors: origine.vertexColors,
+    transparent: origine.transparent,
+    opacity: origine.opacity,
+    side: origine.side,
+    roughness: origine.isMeshStandardMaterial ? origine.roughness : 0.45,
+    metalness: origine.isMeshStandardMaterial ? origine.metalness : 0,
+    flatShading: plat
+  });
+  origine.dispose();
+  return ajouterAretes(satine);
+}
 
 function clearMeshes() {
-  scene.children.filter(c => !c.isLight).forEach(c => scene.remove(c));
+  conteneur.traverse(c => {
+    if (c === conteneur) return;
+    if (c.geometry) c.geometry.dispose();
+    [c.material, c.userData.materielOrigine].flat().forEach(m => {
+      if (!m || m === mat || m === matPlat) return;
+      if (m.map) m.map.dispose();
+      m.dispose();
+    });
+  });
+  conteneur.clear();
+  sol.visible = false;
 }
 
 // ------------------------------------------------------------------
@@ -162,13 +452,71 @@ function clearMeshes() {
 let modeleCourant = null;
 let couleursActives = true;
 const btnCouleurs = document.getElementById('btn-couleurs');
+const btnVue = document.getElementById('btn-vue');
+const NOMS_VUES = ['surface', 'surface + arêtes', 'fil de fer'];
+const modeVue = { value: 0 };
+
+function ajouterAretes(materiau) {
+  materiau.userData.coteOrigine = materiau.side;
+  materiau.onBeforeCompile = function (shader) {
+    shader.uniforms.modeVue = modeVue;
+    shader.vertexShader = 'varying vec3 vBary;\n' + shader.vertexShader.replace('#include <begin_vertex>',
+      '#include <begin_vertex>\n int coin = gl_VertexID % 3; vBary = vec3(coin == 0, coin == 1, coin == 2);');
+    shader.fragmentShader = 'uniform int modeVue;\nvarying vec3 vBary;\n' + shader.fragmentShader.replace('#include <dithering_fragment>', [
+      '#include <dithering_fragment>',
+      'if (modeVue > 0) {',
+      '  vec3 largeur = fwidth(vBary);',
+      '  vec3 bord = smoothstep(vec3(0.0), largeur * 1.2, vBary);',
+      '  float arete = 1.0 - min(min(bord.x, bord.y), bord.z);',
+      '  if (modeVue == 1) {',
+      '    arete *= 1.0 - 0.7 * smoothstep(0.25, 0.8, max(max(largeur.x, largeur.y), largeur.z));',
+      '    gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(0.04, 0.06, 0.07), arete);',
+      '  } else {',
+      '    if (arete < 0.35) discard;',
+      '    gl_FragColor = vec4(mix(gl_FragColor.rgb, vec3(1.0), 0.25), 1.0);',
+      '  }',
+      '}'
+    ].join('\n'));
+  };
+  return materiau;
+}
+
+function desindexer() {
+  const traitees = new Map();
+  modeleCourant.traverse(c => {
+    if (!c.isMesh || !c.geometry.index) return;
+    const origine = c.geometry;
+    if (!traitees.has(origine)) {
+      const geometry = origine.toNonIndexed();
+      geometry.computeVertexNormals();
+      traitees.set(origine, geometry);
+      origine.dispose();
+    }
+    c.geometry = traitees.get(origine);
+    c.userData.plat = false;
+  });
+}
+
+btnVue.addEventListener('click', function () {
+  modeVue.value = (modeVue.value + 1) % NOMS_VUES.length;
+  appliquerMateriaux();
+});
 
 function appliquerMateriaux() {
   if (!modeleCourant) return;
+  if (modeVue.value) desindexer();
   modeleCourant.traverse(c => {
     if (!c.isMesh) return;
-    c.material = (couleursActives && c.userData.materielOrigine) || mat;
+    c.material = (couleursActives && c.userData.materielOrigine) || (c.userData.plat ? matPlat : mat);
+    [].concat(c.material).forEach(m => {
+      const cote = modeVue.value === 2 ? THREE.DoubleSide : m.userData.coteOrigine;
+      if (m.side !== cote) {
+        m.side = cote;
+        m.needsUpdate = true;
+      }
+    });
   });
+  btnVue.textContent = 'Vue : ' + NOMS_VUES[modeVue.value];
   btnCouleurs.textContent = couleursActives ? 'Couleurs : activees' : 'Couleurs : desactivees';
   btnCouleurs.setAttribute('aria-pressed', String(couleursActives));
 }
@@ -178,21 +526,33 @@ btnCouleurs.addEventListener('click', function () {
   appliquerMateriaux();
 });
 
-function centerAndFit(obj) {
+function centerAndFit(obj, extension) {
+  if (EXTENSIONS_Z_VERS_HAUT.includes(extension)) obj.rotation.x = -Math.PI / 2;
   const box = new THREE.Box3().setFromObject(obj);
   const center = box.getCenter(new THREE.Vector3());
   const size = box.getSize(new THREE.Vector3());
   obj.position.sub(center);
   const maxDim = Math.max(size.x, size.y, size.z) || 1;
-  camera.position.set(maxDim * 0.8, maxDim * 0.6, maxDim * 1.2);
+  const tangenteVerticale = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) / camera.zoom;
+  const demiAngle = Math.atan(tangenteVerticale * Math.min(1, camera.aspect));
+  const distance = 1.12 * (size.length() / 2 || maxDim) / Math.sin(demiAngle);
+  camera.position.set(0.8, 0.6, 1.2).setLength(distance);
   camera.near = maxDim / 1000;
   camera.far = maxDim * 100;
   camera.updateProjectionMatrix();
   controls.target.set(0, 0, 0);
   controls.update();
+  calculerOmbre(size, maxDim);
 }
 
-const mat = new THREE.MeshStandardMaterial({ color: 0x6FB7D6, metalness: 0.25, roughness: 0.65 });
+const optionsResine = { color: 0x6FB7D6, metalness: 0, roughness: 0.42 };
+const mat = mobile
+  ? new THREE.MeshStandardMaterial(optionsResine)
+  : new THREE.MeshPhysicalMaterial({ ...optionsResine, clearcoat: 0.35, clearcoatRoughness: 0.35 });
+const matPlat = mat.clone();
+matPlat.flatShading = true;
+ajouterAretes(mat);
+ajouterAretes(matPlat);
 const AIDE = 'Clic gauche = rotation · Clic droit = panoramique · Molette = zoom';
 
 // ------------------------------------------------------------------
@@ -236,52 +596,57 @@ function creerSuiviTelechargement() {
   };
 }
 
+let jetonChargement = 0;
+
 window.loadModel = function (url, extension) {
+  const jeton = ++jetonChargement;
   reportLog('Telechargement du fichier 3D...', false);
   clearMeshes();
   modeleCourant = null;
   btnCouleurs.hidden = true;
+  btnVue.hidden = true;
   ajusterTaille();
 
   const ext = (extension || '').toLowerCase();
   const onProgress = creerSuiviTelechargement();
   const onError = function (err) {
+    if (jeton !== jetonChargement) return;
     const detail = err && (err.message || err.type || err.status) ? (err.message || err.type || err.status) : err;
     reportLog('Chargement du fichier 3D echoue : ' + detail, true);
-  };
-  const onLoaded = function () {
-    ajusterTaille();
-    reportLog(AIDE, false);
   };
   const surAnalyse = function () {
     // Entre la fin du transfert et l'affichage, le decodage d'un gros maillage
     // peut prendre plusieurs secondes : on le dit plutot que de figer l'ecran.
     reportLog('Analyse du modele...', false);
   };
+  const afficher = function (objet) {
+    const lisse = appliquerNormales(objet, ext);
+    conteneur.add(objet);
+    modeleCourant = objet;
+    appliquerMateriaux();
+    centerAndFit(objet, ext);
+    btnVue.hidden = false;
+    ajusterTaille();
+    reportLog(lisse ? AIDE : AIDE + ' · Modele tres lourd : lissage des courbes desactive.', false);
+  };
 
   if (ext === '.stl') {
     new STLLoader().load(url, function (geometry) {
+      if (jeton !== jetonChargement) return;
       surAnalyse();
-      geometry.computeVertexNormals();
-      const mesh = new THREE.Mesh(geometry, mat);
-      scene.add(mesh);
-      modeleCourant = mesh;
-      centerAndFit(mesh);
-      onLoaded();
+      afficher(new THREE.Mesh(geometry, mat));
     }, onProgress, onError);
   } else if (ext === '.obj') {
     new OBJLoader().load(url, function (group) {
+      if (jeton !== jetonChargement) return;
       surAnalyse();
-      scene.add(group);
-      modeleCourant = group;
-      appliquerMateriaux();
-      centerAndFit(group);
-      onLoaded();
+      afficher(group);
     }, onProgress, onError);
   } else if (ext === '.3mf') {
     const fichier = new THREE.FileLoader();
     fichier.setResponseType('arraybuffer');
     fichier.load(url, function (donnees) {
+      if (jeton !== jetonChargement) return;
       surAnalyse();
       let group;
       try {
@@ -291,19 +656,22 @@ window.loadModel = function (url, extension) {
         onError(err);
         return;
       }
+      const plat = compterTriangles(group) > SEUIL_LISSAGE;
+      const convertis = new Map();
       // Materiau d'origine (couleurs du 3MF) memorise pour la bascule. Le loader
       // ne calcule pas les normales : sans elles, l'ombrage serait plat.
       group.traverse(c => {
         if (!c.isMesh) return;
-        if (!c.geometry.attributes.normal) c.geometry.computeVertexNormals();
+        const convertir = m => {
+          if (m.name === '__DEFAULT' && !c.geometry.attributes.color) return plat ? matPlat : mat;
+          if (!convertis.has(m)) convertis.set(m, convertirMateriau(m, plat));
+          return convertis.get(m);
+        };
+        c.material = Array.isArray(c.material) ? c.material.map(convertir) : convertir(c.material);
         c.userData.materielOrigine = c.material;
       });
-      scene.add(group);
-      modeleCourant = group;
-      appliquerMateriaux();
-      centerAndFit(group);
-      btnCouleurs.hidden = false;
-      onLoaded();
+      afficher(group);
+      btnCouleurs.hidden = convertis.size === 0;
     }, onProgress, onError);
   } else {
     reportLog('Extension non geree par l\'apercu 3D : ' + ext, true);

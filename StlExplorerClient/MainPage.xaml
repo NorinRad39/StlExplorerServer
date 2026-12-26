@@ -18,7 +18,8 @@
         </Grid.RowDefinitions>
 
         <!-- En-tête : fil d'Ariane (famille / sujet / modèle) et boutons globaux -->
-        <Grid Grid.Row="0"
+        <Grid x:Name="EnTetePanel"
+              Grid.Row="0"
               ColumnDefinitions="*, Auto, Auto"
               ColumnSpacing="8"
               Padding="16,10">
@@ -40,7 +41,7 @@
                     Clicked="OnConfigClicked" />
         </Grid>
 
-        <VerticalStackLayout Grid.Row="1">
+        <VerticalStackLayout x:Name="BandeauxPanel" Grid.Row="1">
         <!-- Menu des actions (Windows) : replié par défaut, ouvert par le bouton « Actions » -->
         <Border x:Name="ActionsMenuPanel"
                 IsVisible="False"
@@ -268,29 +269,30 @@
             <Grid x:Name="SceneColonne" Grid.Row="0" Grid.Column="1" RowDefinitions="Auto, *" RowSpacing="8" Padding="16,4,16,12">
 
                 <!-- Progression d'une copie de fichiers ou de dossier -->
-                <Border x:Name="UploadProgressPanel"
-                        Grid.Row="0"
-                        IsVisible="False"
-                        BackgroundColor="{StaticResource ResineFond}"
-                        Padding="12,8">
-                    <VerticalStackLayout Spacing="4">
-                        <Grid ColumnDefinitions="*, Auto">
-                            <Label x:Name="UploadPhaseLabel"
-                                   Grid.Column="0"
-                                   Text=""
-                                   TextColor="{StaticResource Resine}"
-                                   FontFamily="TexteBold"
-                                   FontSize="13"
-                                   LineBreakMode="TailTruncation" />
-                            <Label x:Name="UploadPercentLabel"
-                                   Grid.Column="1"
-                                   Text=""
-                                   FontFamily="TexteBold"
-                                   FontSize="13" />
-                        </Grid>
-                        <ProgressBar x:Name="UploadProgressBar" Progress="0" />
-                    </VerticalStackLayout>
-                </Border>
+                <Grid x:Name="BandeauUpload" Grid.Row="0">
+                    <Border x:Name="UploadProgressPanel"
+                            IsVisible="False"
+                            BackgroundColor="{StaticResource ResineFond}"
+                            Padding="12,8">
+                        <VerticalStackLayout Spacing="4">
+                            <Grid ColumnDefinitions="*, Auto">
+                                <Label x:Name="UploadPhaseLabel"
+                                       Grid.Column="0"
+                                       Text=""
+                                       TextColor="{StaticResource Resine}"
+                                       FontFamily="TexteBold"
+                                       FontSize="13"
+                                       LineBreakMode="TailTruncation" />
+                                <Label x:Name="UploadPercentLabel"
+                                       Grid.Column="1"
+                                       Text=""
+                                       FontFamily="TexteBold"
+                                       FontSize="13" />
+                            </Grid>
+                            <ProgressBar x:Name="UploadProgressBar" Progress="0" />
+                        </VerticalStackLayout>
+                    </Border>
+                </Grid>
 
                 <!-- Le plateau : grille et repères d'angle dessinés derrière l'aperçu -->
                 <Border x:Name="ApercuBorder"
@@ -360,6 +362,15 @@
                                 Margin="0,22,0,0"
                                 IsVisible="False"
                                 Clicked="OnRetourImagesClicked" />
+
+                        <Button x:Name="BtnPleinEcran"
+                                Text="Plein écran"
+                                BackgroundColor="#D91B1D1C"
+                                HorizontalOptions="End"
+                                VerticalOptions="End"
+                                Margin="0,0,12,40"
+                                IsVisible="False"
+                                Clicked="OnPleinEcranClicked" />
 
                         <!-- Zone de dépôt : n'apparaît que pendant un glisser-déposer au-dessus
                              du plateau. InputTransparent : le dépôt doit atterrir sur le plateau. -->

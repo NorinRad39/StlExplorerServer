@@ -6,6 +6,13 @@ using System.Threading.Channels;
 
 namespace StlExplorerServer.Services.Preparation;
 
+/// <summary>Contenu d'un aperçu disponible dans le cache.</summary>
+/// <param name="Allege">Indique si une version allégée existe.</param>
+/// <param name="Triangles">Nombre de triangles de la version complète.</param>
+/// <param name="TrianglesAllege">Nombre de triangles de la version allégée, ou 0.</param>
+/// <param name="OctetsHd">Taille du GLB complet en octets.</param>
+public sealed record DescriptionApercu(bool Allege, int Triangles, int TrianglesAllege, long OctetsHd);
+
 /// <summary>
 /// Prépare à la demande les aperçus compacts des modèles, une conversion à la fois,
 /// et les conserve dans un cache plafonné.
@@ -25,7 +32,7 @@ public sealed class PreparationModelesService : BackgroundService
     public const string EtatIndisponible = "indisponible";
 
     /// <summary>Version du convertisseur, à augmenter quand le format produit change.</summary>
-    private const string VersionConvertisseur = "1";
+    private const string VersionConvertisseur = "2";
 
     /// <summary>Nombre maximal de conversions en file.</summary>
     private const int CapaciteFile = 20;
@@ -34,10 +41,25 @@ public sealed class PreparationModelesService : BackgroundService
     private const int LongueurCle = 64;
 
     /// <summary>Suffixe d'un aperçu complet.</summary>
-    private const string SuffixeApercu = ".complet.glb";
+    private const string SuffixeApercu = ".v" + VersionConvertisseur + ".complet.glb";
+
+    /// <summary>Suffixe d'un aperçu allégé.</summary>
+    private const string SuffixeApercuAllege = ".v" + VersionConvertisseur + ".allege.glb";
+
+    /// <summary>Suffixe des aperçus de la première version, supprimés au démarrage.</summary>
+    private const string SuffixeAncienApercu = ".complet.glb";
 
     /// <summary>Suffixe d'un aperçu en cours d'écriture.</summary>
     private const string SuffixeTemporaire = ".tmp";
+
+    /// <summary>Suffixe d'un aperçu allégé en cours d'écriture.</summary>
+    private const string SuffixeTemporaireAllege = SuffixeTemporaire + ConvertisseurModele.SuffixeAllege;
+
+    /// <summary>Suffixe d'un aperçu complet écrit seulement en partie.</summary>
+    private const string SuffixePartiel = SuffixeTemporaire + ConvertisseurModele.SuffixePartiel;
+
+    /// <summary>Suffixe d'un aperçu allégé écrit seulement en partie.</summary>
+    private const string SuffixePartielAllege = SuffixeTemporaireAllege + ConvertisseurModele.SuffixePartiel;
 
     /// <summary>Suffixe d'une entrée d'archive extraite.</summary>
     private const string SuffixeExtraction = ".tmp.src";
@@ -129,13 +151,55 @@ public sealed class PreparationModelesService : BackgroundService
     /// <summary>Renvoie le fichier d'un aperçu déjà préparé et rafraîchit sa date d'usage.</summary>
     /// <param name="source">Chemin contrôlé du STL ou de l'archive.</param>
     /// <param name="entree">Nom de l'entrée dans l'archive, ou <c>null</c>.</param>
-    /// <returns>Le chemin du GLB, ou <c>null</c> s'il n'existe pas.</returns>
-    public string? TrouverApercu(string source, string? entree)
+    /// <param name="allege"><c>true</c> pour la version allégée, <c>false</c> pour la version complète.</param>
+    /// <returns>Le chemin du GLB, ou <c>null</c> si le niveau demandé n'existe pas.</returns>
+    public string? TrouverApercu(string source, string? entree, bool allege = false)
     {
         if (!_actif) return null;
-        var chemin = CheminApercu(CalculerCle(source, entree));
-        if (!File.Exists(chemin)) return null;
+        var cle = CalculerCle(source, entree);
+        var complet = CheminApercu(cle);
+        if (!File.Exists(complet)) return null;
 
+        var reduit = CheminApercuAllege(cle);
+        var reduitPresent = File.Exists(reduit);
+        Rafraichir(complet);
+        if (reduitPresent) Rafraichir(reduit);
+
+        if (!allege) return complet;
+        return reduitPresent ? reduit : null;
+    }
+
+    /// <summary>Décrit un aperçu déjà préparé, et supprime un aperçu illisible.</summary>
+    /// <param name="source">Chemin contrôlé du STL ou de l'archive.</param>
+    /// <param name="entree">Nom de l'entrée dans l'archive, ou <c>null</c>.</param>
+    /// <returns>La description, ou <c>null</c> si l'aperçu manque ou est illisible.</returns>
+    public DescriptionApercu? Decrire(string source, string? entree)
+    {
+        var complet = TrouverApercu(source, entree);
+        if (complet == null) return null;
+        var reduit = TrouverApercu(source, entree, allege: true);
+
+        try
+        {
+            return new DescriptionApercu(
+                reduit != null,
+                EcritureGlb.LireNombreTriangles(complet),
+                reduit == null ? 0 : EcritureGlb.LireNombreTriangles(reduit),
+                new FileInfo(complet).Length);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Aperçu {Chemin} illisible, supprimé.", complet);
+            var cle = CalculerCle(source, entree);
+            Supprimer(CheminApercu(cle));
+            Supprimer(CheminApercuAllege(cle));
+            return null;
+        }
+    }
+
+    /// <summary>Met à jour la date d'usage d'un fichier du cache.</summary>
+    private void Rafraichir(string chemin)
+    {
         try
         {
             File.SetLastWriteTimeUtc(chemin, DateTime.UtcNow);
@@ -144,7 +208,6 @@ public sealed class PreparationModelesService : BackgroundService
         {
             _logger.LogDebug(ex, "Date de l'aperçu {Chemin} non mise à jour.", chemin);
         }
-        return chemin;
     }
 
     /// <summary>Nettoie les restes d'un arrêt, puis traite les demandes une par une.</summary>
@@ -222,14 +285,24 @@ public sealed class PreparationModelesService : BackgroundService
                 arret.ThrowIfCancellationRequested();
             }
 
-            if (processus.ExitCode != ConvertisseurModele.CodeReussi)
+            var code = processus.ExitCode;
+            var messages = (await erreurs).Trim();
+            if (!File.Exists(temporaire))
             {
                 _echecs.TryAdd(demande.Cle, 0);
                 _logger.LogWarning("Aperçu non produit pour {Source} (code {Code}) : {Erreurs}",
-                    demande.Source, processus.ExitCode, await erreurs);
+                    demande.Source, code, messages);
                 return;
             }
+            if (code != ConvertisseurModele.CodeReussi || messages.Length > 0)
+            {
+                _logger.LogWarning("Convertisseur pour {Source} (code {Code}) : {Erreurs}",
+                    demande.Source, code, messages);
+            }
 
+            var allege = temporaire + ConvertisseurModele.SuffixeAllege;
+            if (File.Exists(allege))
+                File.Move(allege, CheminApercuAllege(demande.Cle), overwrite: true);
             File.Move(temporaire, destination, overwrite: true);
             _logger.LogInformation("Aperçu produit pour {Source} : {Mesures}", demande.Source, (await sortie).Trim());
             Purger();
@@ -239,6 +312,9 @@ public sealed class PreparationModelesService : BackgroundService
         finally
         {
             Supprimer(temporaire);
+            Supprimer(temporaire + ConvertisseurModele.SuffixeAllege);
+            Supprimer(Path.Combine(_dossier, demande.Cle + SuffixePartiel));
+            Supprimer(Path.Combine(_dossier, demande.Cle + SuffixePartielAllege));
             Supprimer(Path.Combine(_dossier, demande.Cle + SuffixeExtraction));
         }
     }
@@ -247,17 +323,20 @@ public sealed class PreparationModelesService : BackgroundService
     private void Purger()
     {
         long total = 0;
-        var apercus = new DirectoryInfo(_dossier).GetFiles()
-            .Where(f => EstFichierDuService(f.Name, SuffixeApercu))
-            .OrderByDescending(f => f.LastWriteTimeUtc);
-        foreach (var fichier in apercus)
+        var paires = new DirectoryInfo(_dossier).GetFiles()
+            .Where(f => EstFichierDuService(f.Name, SuffixeApercu)
+                || EstFichierDuService(f.Name, SuffixeApercuAllege))
+            .GroupBy(f => f.Name[..LongueurCle])
+            .OrderByDescending(g => g.Max(f => f.LastWriteTimeUtc));
+        foreach (var paire in paires)
         {
-            total += fichier.Length;
-            if (total > _plafond) Supprimer(fichier.FullName);
+            total += paire.Sum(f => f.Length);
+            if (total <= _plafond) continue;
+            foreach (var fichier in paire) Supprimer(fichier.FullName);
         }
     }
 
-    /// <summary>Supprime les fichiers temporaires laissés par une exécution précédente.</summary>
+    /// <summary>Supprime les fichiers temporaires et les aperçus d'ancien format.</summary>
     private void SupprimerRestes()
     {
         try
@@ -265,7 +344,9 @@ public sealed class PreparationModelesService : BackgroundService
             foreach (var fichier in Directory.GetFiles(_dossier))
             {
                 var nom = Path.GetFileName(fichier);
-                if (EstFichierDuService(nom, SuffixeTemporaire) || EstFichierDuService(nom, SuffixeExtraction))
+                if (EstFichierDuService(nom, SuffixeTemporaire) || EstFichierDuService(nom, SuffixeExtraction)
+                    || EstFichierDuService(nom, SuffixeTemporaireAllege) || EstFichierDuService(nom, SuffixeAncienApercu)
+                    || EstFichierDuService(nom, SuffixePartiel) || EstFichierDuService(nom, SuffixePartielAllege))
                     Supprimer(fichier);
             }
         }
@@ -296,6 +377,9 @@ public sealed class PreparationModelesService : BackgroundService
 
     /// <summary>Chemin de l'aperçu complet associé à une clé.</summary>
     private string CheminApercu(string cle) => Path.Combine(_dossier, cle + SuffixeApercu);
+
+    /// <summary>Chemin de l'aperçu allégé associé à une clé.</summary>
+    private string CheminApercuAllege(string cle) => Path.Combine(_dossier, cle + SuffixeApercuAllege);
 
     /// <summary>Clé de cache, qui change avec la source, sa taille, sa date ou le convertisseur.</summary>
     private static string CalculerCle(string source, string? entree)

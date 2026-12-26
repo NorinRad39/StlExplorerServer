@@ -51,4 +51,12 @@ internal static class Meshopt
     /// <summary>Compresse un tampon d'index de triangles.</summary>
     [DllImport(Lib)]
     internal static extern nuint meshopt_encodeIndexBuffer(byte[] buffer, nuint bufferSize, uint[] indices, nuint indexCount);
+
+    /// <summary>Réduit le nombre de triangles en respectant la topologie et une erreur maximale.</summary>
+    [DllImport(Lib)]
+    internal static extern nuint meshopt_simplify(uint[] destination, uint[] indices, nuint indexCount, float[] vertexPositions, nuint vertexCount, nuint stride, nuint targetIndexCount, float targetError, uint options, out float resultError);
+
+    /// <summary>Réduit le nombre de triangles sans respecter la topologie.</summary>
+    [DllImport(Lib)]
+    internal static extern nuint meshopt_simplifySloppy(uint[] destination, uint[] indices, nuint indexCount, float[] vertexPositions, nuint vertexCount, nuint stride, byte[]? vertexLock, nuint targetIndexCount, float targetError, out float resultError);
 }

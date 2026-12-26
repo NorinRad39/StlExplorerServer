@@ -651,7 +651,11 @@ namespace StlExplorerServer.Controllers
         /// <summary>
         /// Indique l'état de l'aperçu compact d'un STL et lance sa préparation s'il manque.
         /// </summary>
-        /// <returns>Un objet <c>{ etat }</c> valant « pret », « preparation », « attente » ou « indisponible ».</returns>
+        /// <returns>
+        /// Un objet <c>{ etat }</c> valant « pret », « preparation », « attente » ou « indisponible ».
+        /// Quand l'état vaut « pret », il porte aussi <c>allege</c>, <c>triangles</c>,
+        /// <c>trianglesAllege</c> et <c>octetsHd</c>.
+        /// </returns>
         [HttpGet("modele/{id}/apercu3d/etat")]
         public IActionResult GetEtatApercu3D(
             int id,
@@ -668,17 +672,36 @@ namespace StlExplorerServer.Controllers
             var etat = EstPreparable(nom)
                 ? preparation.Demander(source, entree)
                 : PreparationModelesService.EtatIndisponible;
+            if (etat == PreparationModelesService.EtatPret && preparation.Decrire(source, entree) is { } description)
+            {
+                return Ok(new
+                {
+                    etat,
+                    allege = description.Allege,
+                    triangles = description.Triangles,
+                    trianglesAllege = description.TrianglesAllege,
+                    octetsHd = description.OctetsHd
+                });
+            }
             return Ok(new { etat });
         }
 
         /// <summary>
         /// Sert l'aperçu compact (GLB) déjà préparé d'un STL.
         /// </summary>
+        /// <param name="id">Identifiant du modèle.</param>
+        /// <param name="nom">Nom du fichier, ou de l'entrée si une archive est indiquée.</param>
+        /// <param name="archive">Nom de l'archive, ou <c>null</c>.</param>
+        /// <param name="niveau">« allege » pour la version allégée ; sinon la version complète.</param>
+        /// <param name="repository">Accès aux modèles.</param>
+        /// <param name="configuration">Configuration des bases autorisées.</param>
+        /// <param name="preparation">Service de préparation des aperçus.</param>
         [HttpGet("modele/{id}/apercu3d")]
         public IActionResult GetApercu3D(
             int id,
             [FromQuery] string nom,
             [FromQuery] string? archive,
+            [FromQuery] string? niveau,
             [FromServices] StlExplorerServer.Repositories.IMetadonneesRepository repository,
             [FromServices] Microsoft.Extensions.Configuration.IConfiguration configuration,
             [FromServices] PreparationModelesService preparation)
@@ -687,12 +710,14 @@ namespace StlExplorerServer.Controllers
                 out var source, out var entree);
             if (erreur != null) return erreur;
 
-            var chemin = EstPreparable(nom) ? preparation.TrouverApercu(source, entree) : null;
+            var chemin = EstPreparable(nom)
+                ? preparation.TrouverApercu(source, entree, niveau == "allege")
+                : null;
             if (chemin == null) return NotFound("Aperçu non disponible.");
-            var cle = Path.GetFileName(chemin).Split('.')[0];
+            var etiquette = Path.GetFileName(chemin);
             Response.Headers.CacheControl = "no-cache";
             return PhysicalFile(chemin, "model/gltf-binary", DateTimeOffset.UnixEpoch,
-                new Microsoft.Net.Http.Headers.EntityTagHeaderValue($"\"{cle}\""), enableRangeProcessing: true);
+                new Microsoft.Net.Http.Headers.EntityTagHeaderValue($"\"{etiquette}\""), enableRangeProcessing: true);
         }
 
         /// <summary>Indique si le fichier demandé peut être préparé (STL uniquement).</summary>

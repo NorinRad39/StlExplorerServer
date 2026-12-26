@@ -33,11 +33,31 @@ canvas { display: block; touch-action: none; }
 @media (max-height: 230px) {
   #menu-vue { position: absolute; left: 50px; bottom: 0; flex-direction: row; }
 }
+#btn-hd { position: absolute; left: 12px; top: 12px; width: 44px; height: 44px; box-sizing: border-box;
+        border: 1px solid #3A403C; border-radius: 6px; background: rgba(34, 38, 36, 0.7);
+        color: #C9D1CC; font-family: sans-serif; font-size: 13px; cursor: pointer; }
+#dialogue-hd { position: absolute; top: 0; right: 0; bottom: 0; left: 0; z-index: 1; display: flex;
+        align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.65);
+        color: #C9D1CC; font-family: sans-serif; font-size: 14px; text-align: center; }
+#dialogue-hd > div { max-width: 320px; margin: 12px; padding: 14px; border: 1px solid #3A403C;
+        border-radius: 8px; background: #222624; }
+#dialogue-hd p { margin: 0 0 12px; }
+#dialogue-hd button { min-height: 40px; margin: 0 4px; padding: 8px 14px; border: 1px solid #3A403C;
+        border-radius: 6px; background: #2E3A3F; color: #C9D1CC; font-size: 14px; cursor: pointer; }
+#btn-hd[hidden], #dialogue-hd[hidden] { display: none; }
 </style>
 </head>
 <body>
 <div id="info">Chargement du visualiseur 3D...</div>
 <button id="btn-couleurs" type="button" hidden>Couleurs : activees</button>
+<button id="btn-hd" type="button" title="Charger la version complete" hidden>HD</button>
+<div id="dialogue-hd" role="dialog" aria-modal="true" hidden>
+  <div>
+    <p id="texte-hd"></p>
+    <button id="hd-annuler" type="button">Annuler</button>
+    <button id="hd-confirmer" type="button">Charger</button>
+  </div>
+</div>
 <div id="zone-vue" hidden>
   <div id="menu-vue" role="menu" aria-label="Choisir la vue" hidden>
     <button type="button" role="menuitemradio" data-vue="0" title="Surface lisse" aria-label="Surface lisse">
@@ -480,6 +500,15 @@ const menuVue = document.getElementById('menu-vue');
 const choixVue = Array.from(menuVue.querySelectorAll('[data-vue]'));
 const NOMS_VUES = ['surface lisse', 'facettes', 'fil de fer'];
 const modeVue = { value: 0 };
+const SEUIL_AVERTISSEMENT_HD = 3000000;
+const btnHd = document.getElementById('btn-hd');
+const dialogueHd = document.getElementById('dialogue-hd');
+const texteHd = document.getElementById('texte-hd');
+const btnHdAnnuler = document.getElementById('hd-annuler');
+const btnHdConfirmer = document.getElementById('hd-confirmer');
+let apercuAllege = null;
+let repondreHd = null;
+let trianglesAvantVueDetaillee = 0;
 
 function ajouterAretes(materiau) {
   materiau.userData.coteOrigine = materiau.side;
@@ -531,10 +560,16 @@ btnVue.addEventListener('click', function () {
   ouvrirMenuVue(menuVue.hidden);
 });
 
-choixVue.forEach(choix => choix.addEventListener('click', function () {
-  modeVue.value = Number(choix.dataset.vue);
+choixVue.forEach(choix => choix.addEventListener('click', async function () {
+  const vue = Number(choix.dataset.vue);
   ouvrirMenuVue(false);
+  if (vue && trianglesAvantVueDetaillee) {
+    if (!await confirmerVueDetaillee(trianglesAvantVueDetaillee)) return;
+    trianglesAvantVueDetaillee = 0;
+  }
+  modeVue.value = vue;
   appliquerMateriaux();
+  if (apercuAllege) annoncerVersionAllegee();
 }));
 
 document.addEventListener('pointerdown', function (e) {
@@ -567,6 +602,82 @@ btnCouleurs.addEventListener('click', function () {
   couleursActives = !couleursActives;
   appliquerMateriaux();
 });
+
+function fermerDialogueHd(reponse) {
+  dialogueHd.hidden = true;
+  if (repondreHd) repondreHd(reponse);
+  repondreHd = null;
+}
+
+function demanderConfirmation(message, libelle) {
+  fermerDialogueHd(false);
+  texteHd.textContent = message;
+  btnHdConfirmer.textContent = libelle;
+  dialogueHd.hidden = false;
+  return new Promise(suite => { repondreHd = suite; });
+}
+
+function confirmerHd(infos) {
+  return demanderConfirmation('Version complete : ' + infos.triangles.toLocaleString('fr-FR') + ' triangles, '
+    + formaterOctets(infos.octetsHd) + ' a telecharger. Le telephone peut manquer de memoire. Continuer ?',
+    'Charger');
+}
+
+function confirmerVueDetaillee(triangles) {
+  return demanderConfirmation('Cette vue consomme beaucoup de memoire sur un modele de '
+    + triangles.toLocaleString('fr-FR') + ' triangles : l\'application peut se fermer. Continuer ?',
+    'Continuer');
+}
+
+function exigerConfirmationVues(triangles) {
+  trianglesAvantVueDetaillee = triangles;
+  modeVue.value = 0;
+}
+
+function annoncerVersionAllegee() {
+  const { trianglesAllege, triangles } = apercuAllege.infos;
+  reportLog((modeVue.value ? 'Triangles de la version allegee, pas de l\'original' : 'Version allegee')
+    + ' · ' + trianglesAllege.toLocaleString('fr-FR') + ' sur ' + triangles.toLocaleString('fr-FR'), false);
+}
+
+function remplacerMaillage(geometrie) {
+  const ancien = modeleCourant;
+  const nouveau = new THREE.Mesh(geometrie, mat);
+  nouveau.rotation.copy(ancien.rotation);
+  nouveau.position.copy(ancien.position);
+  appliquerNormales(nouveau, '.stl');
+  conteneur.remove(ancien);
+  ancien.geometry.dispose();
+  conteneur.add(nouveau);
+  modeleCourant = nouveau;
+  appliquerMateriaux();
+}
+
+async function passerEnHd() {
+  const courant = apercuAllege;
+  if (!courant) return;
+  const tresGros = courant.infos.triangles >= SEUIL_AVERTISSEMENT_HD;
+  if (tresGros && !await confirmerHd(courant.infos)) return;
+  if (courant !== apercuAllege) return;
+  btnHd.disabled = true;
+  try {
+    const geometrie = await chargerGeometriePreparee(courant.url, 'hd', courant.jeton);
+    if (courant !== apercuAllege) { geometrie.dispose(); return; }
+    if (tresGros) exigerConfirmationVues(courant.infos.triangles);
+    remplacerMaillage(geometrie);
+    apercuAllege = null;
+    btnHd.hidden = true;
+    reportLog('Version complete · ' + courant.infos.triangles.toLocaleString('fr-FR') + ' triangles', false);
+  } catch (e) {
+    if (courant.jeton === jetonChargement) reportLog('Version complete indisponible : ' + e.message, true);
+  } finally {
+    if (courant.jeton === jetonChargement) btnHd.disabled = false;
+  }
+}
+
+btnHd.addEventListener('click', passerEnHd);
+btnHdAnnuler.addEventListener('click', () => fermerDialogueHd(false));
+btnHdConfirmer.addEventListener('click', () => fermerDialogueHd(true));
 
 function centerAndFit(obj, extension) {
   if (EXTENSIONS_Z_VERS_HAUT.includes(extension)) obj.rotation.x = -Math.PI / 2;
@@ -610,11 +721,12 @@ function formaterOctets(octets) {
   return (octets / (1024 * 1024 * 1024)).toFixed(2) + ' Go';
 }
 
-function creerSuiviTelechargement() {
+function creerSuiviTelechargement(jeton) {
   const debut = performance.now();
   let dernierAffichage = 0;
 
   return function (evenement) {
+    if (jeton !== jetonChargement) return;
     const maintenant = performance.now();
     // Limiter les mises a jour : le rendu du texte ne doit pas freiner le transfert.
     if (maintenant - dernierAffichage < 150 && evenement.loaded !== evenement.total) return;
@@ -649,23 +761,23 @@ async function attendrePreparation(url, jeton) {
   const debut = performance.now();
   while (jeton === jetonChargement && performance.now() - debut < DELAI_MAX_PREPARATION) {
     const reponse = await fetch(urlApercu(url, '/etat'), { cache: 'no-store' });
-    if (!reponse.ok) return false;
-    const { etat } = await reponse.json();
-    if (etat !== 'preparation') return etat === 'pret';
+    if (!reponse.ok) return null;
+    const infos = await reponse.json();
+    if (infos.etat !== 'preparation') return infos.etat === 'pret' ? infos : null;
     reportLog('Preparation sur le NAS... ' + Math.round((performance.now() - debut) / 1000) + ' s', false);
     await new Promise(suite => setTimeout(suite, 1500));
   }
-  return false;
+  return null;
 }
 
-async function chargerGeometriePreparee(url) {
+async function chargerGeometriePreparee(url, niveau, jeton) {
   const [{ GLTFLoader }, { MeshoptDecoder }] = await Promise.all([
     import('./vendor/three/addons/loaders/GLTFLoader.js'),
     import('./vendor/three/addons/libs/meshopt_decoder.module.js')
   ]);
   if (!MeshoptDecoder.supported) throw new Error('WebAssembly indisponible');
   const gltf = await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder)
-    .loadAsync(urlApercu(url, ''), creerSuiviTelechargement());
+    .loadAsync(urlApercu(url, '') + '&niveau=' + niveau, creerSuiviTelechargement(jeton));
   let geometrie = null;
   gltf.scene.traverse(c => { if (c.isMesh) geometrie = c.geometry; });
   if (!geometrie) throw new Error('Apercu sans maillage');
@@ -680,10 +792,15 @@ window.loadModel = function (url, extension) {
   btnCouleurs.hidden = true;
   zoneVue.hidden = true;
   ouvrirMenuVue(false);
+  fermerDialogueHd(false);
+  apercuAllege = null;
+  btnHd.hidden = true;
+  btnHd.disabled = false;
+  trianglesAvantVueDetaillee = 0;
   ajusterTaille();
 
   const ext = (extension || '').toLowerCase();
-  const onProgress = creerSuiviTelechargement();
+  const onProgress = creerSuiviTelechargement(jeton);
   const onError = function (err) {
     if (jeton !== jetonChargement) return;
     const detail = err && (err.message || err.type || err.status) ? (err.message || err.type || err.status) : err;
@@ -711,23 +828,51 @@ window.loadModel = function (url, extension) {
         if (jeton !== jetonChargement) return;
         surAnalyse();
         afficher(new THREE.Mesh(geometry, mat));
-      }, creerSuiviTelechargement(), onError);
+      }, creerSuiviTelechargement(jeton), onError);
     };
     if (!mobile) {
       chargerStlOriginal();
     } else {
-      attendrePreparation(url, jeton)
-        .then(pret => pret && jeton === jetonChargement ? chargerGeometriePreparee(url) : null)
-        .catch(() => null)
-        .then(geometrie => {
+      (async () => {
+        let infos = null, geometrie = null, niveau = 'hd';
+        try {
+          infos = await attendrePreparation(url, jeton);
           if (jeton !== jetonChargement) return;
-          if (!geometrie) {
-            chargerStlOriginal();
-            return;
+          if (infos) {
+            niveau = infos.allege ? 'allege' : 'hd';
+            if (niveau === 'hd' && infos.triangles >= SEUIL_AVERTISSEMENT_HD) {
+              if (!await confirmerHd(infos)) {
+                if (jeton === jetonChargement) reportLog('Modele non charge.', false);
+                return;
+              }
+              exigerConfirmationVues(infos.triangles);
+            }
+            geometrie = await chargerGeometriePreparee(url, niveau, jeton);
           }
-          surAnalyse();
-          afficher(new THREE.Mesh(geometrie, mat));
-        });
+        } catch (e) {
+          window.__viewerLog.push('Apercu prepare indisponible : ' + e.message);
+        }
+        if (jeton !== jetonChargement) return;
+        if (!geometrie) {
+          if (infos && infos.triangles >= SEUIL_AVERTISSEMENT_HD) {
+            const original = { triangles: infos.triangles, octetsHd: 84 + 50 * infos.triangles };
+            if (!await confirmerHd(original)) {
+              if (jeton === jetonChargement) reportLog('Modele non charge.', false);
+              return;
+            }
+            exigerConfirmationVues(infos.triangles);
+          }
+          chargerStlOriginal();
+          return;
+        }
+        surAnalyse();
+        afficher(new THREE.Mesh(geometrie, mat));
+        if (niveau === 'allege') {
+          apercuAllege = { url, jeton, infos };
+          btnHd.hidden = false;
+          annoncerVersionAllegee();
+        }
+      })();
     }
   } else if (ext === '.obj') {
     new OBJLoader().load(url, function (group) {

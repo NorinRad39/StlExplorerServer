@@ -122,6 +122,19 @@ internal static class EcritureGlb
         for (var i = longueurBinaire; i < tailleBlocBinaire; i++) ecrivain.Write((byte)0);
     }
 
+    /// <summary>Lit le nombre de triangles d'un GLB produit par <see cref="Ecrire"/>.</summary>
+    /// <param name="chemin">Fichier GLB à lire.</param>
+    /// <returns>Le nombre de triangles.</returns>
+    public static int LireNombreTriangles(string chemin)
+    {
+        using var lecteur = new BinaryReader(File.OpenRead(chemin));
+        lecteur.BaseStream.Position = 12;
+        var longueur = lecteur.ReadInt32();
+        lecteur.ReadUInt32();
+        using var document = JsonDocument.Parse(lecteur.ReadBytes(longueur));
+        return document.RootElement.GetProperty("accessors")[1].GetProperty("count").GetInt32() / 3;
+    }
+
     /// <summary>Arrondit une longueur au multiple de 4 supérieur.</summary>
     private static int Aligner(int longueur) => (longueur + 3) & ~3;
 }

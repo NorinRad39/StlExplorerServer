@@ -34,6 +34,7 @@ namespace StlExplorerClient
         private List<ModeleResume> _modelesNavigation = new();
         private int _navIndex = -1;
         private bool _pageActive;
+        private bool _paysageAuDepart;
 
         // Client HTTP dédié aux téléversements (timeout long, contrairement au client principal)
         private HttpClient? _uploadHttpClient;
@@ -1259,12 +1260,19 @@ namespace StlExplorerClient
 #if WINDOWS
             BrancherClavierWindows();
 #endif
+            if (_reprendrePleinEcran)
+            {
+                _reprendrePleinEcran = false;
+                if (!_paysageAuDepart || EstPaysageTelephone) EntrerPleinEcran();
+            }
         }
 
         protected override void OnDisappearing()
         {
             base.OnDisappearing();
             _pageActive = false;
+            _reprendrePleinEcran = _pleinEcran && DeviceInfo.Platform == DevicePlatform.Android;
+            _paysageAuDepart = EstPaysageTelephone;
             QuitterPleinEcran();
         }
 
@@ -2176,8 +2184,8 @@ namespace StlExplorerClient
             ModeleImage.IsVisible = false;
             Viewer3DWebView.IsVisible = true;
             ImageNavPanel.IsVisible = false;
-            BtnRetourImages.IsVisible = true;
-            BtnPleinEcran.IsVisible = DeviceInfo.Platform == DevicePlatform.WinUI || DeviceInfo.Platform == DevicePlatform.Android;
+            ActualiserBoutonsViewer();
+            if (EstPaysageTelephone) EntrerPleinEcran();
 
 #if ANDROID
             // Le handler natif peut n'exister qu'une fois la WebView affichée.

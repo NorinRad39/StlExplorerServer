@@ -12,7 +12,7 @@ html, body {
   overscroll-behavior: none;
 }
 canvas { display: block; touch-action: none; }
-#info { position: absolute; bottom: 8px; left: 8px; right: 8px;
+#info { position: absolute; bottom: 8px; left: 64px; right: 64px;
         color: #9AA39D; font-family: sans-serif; font-size: 12px; pointer-events: none;
         text-align: center; }
 /* Bascule des couleurs : visible seulement pour les fichiers 3MF. */
@@ -20,16 +20,38 @@ canvas { display: block; touch-action: none; }
         border: 1px solid #3A403C; border-radius: 6px; background: #222624;
         color: #C9D1CC; font-family: sans-serif; font-size: 12px; cursor: pointer; }
 #btn-couleurs[hidden] { display: none; }
-#btn-vue { position: absolute; top: 72px; left: 8px; padding: 6px 10px;
-        border: 1px solid #3A403C; border-radius: 6px; background: #222624;
-        color: #C9D1CC; font-family: sans-serif; font-size: 12px; cursor: pointer; }
-#btn-vue[hidden] { display: none; }
+#zone-vue { position: absolute; left: 12px; bottom: 12px; display: flex;
+        flex-direction: column; align-items: flex-start; gap: 6px; }
+#menu-vue { display: flex; flex-direction: column; gap: 4px; padding: 4px;
+        border: 1px solid #3A403C; border-radius: 8px; background: #222624; }
+#zone-vue[hidden], #menu-vue[hidden] { display: none; }
+#zone-vue button { width: 44px; height: 44px; box-sizing: border-box; padding: 8px;
+        border: 1px solid transparent; border-radius: 6px; background: transparent; cursor: pointer; }
+#zone-vue #btn-vue { border-color: #3A403C; background: rgba(34, 38, 36, 0.7); }
+#zone-vue button[aria-checked="true"] { border-color: #6FB7D6; background: #2E3A3F; }
+#zone-vue svg { display: block; width: 100%; height: 100%; pointer-events: none; }
+@media (max-height: 230px) {
+  #menu-vue { position: absolute; left: 50px; bottom: 0; flex-direction: row; }
+}
 </style>
 </head>
 <body>
 <div id="info">Chargement du visualiseur 3D...</div>
 <button id="btn-couleurs" type="button" hidden>Couleurs : activees</button>
-<button id="btn-vue" type="button" hidden>Vue : surface</button>
+<div id="zone-vue" hidden>
+  <div id="menu-vue" role="menu" aria-label="Choisir la vue" hidden>
+    <button type="button" role="menuitemradio" data-vue="0" title="Surface lisse" aria-label="Surface lisse">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#B9DEEC" d="M12 3l8 4.5-8 4.5-8-4.5z"/><path fill="#6FB7D6" d="M4 7.5l8 4.5v9l-8-4.5z"/><path fill="#4A8AA6" d="M20 7.5L12 12v9l8-4.5z"/></svg>
+    </button>
+    <button type="button" role="menuitemradio" data-vue="1" title="Facettes" aria-label="Facettes">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#B9DEEC" d="M12 3l8 4.5-8 4.5-8-4.5z"/><path fill="#6FB7D6" d="M4 7.5l8 4.5v9l-8-4.5z"/><path fill="#4A8AA6" d="M20 7.5L12 12v9l8-4.5z"/><path fill="none" stroke="#161817" stroke-width="1.2" stroke-linejoin="round" d="M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9M4 7.5h16M4 7.5L12 21l8-13.5"/></svg>
+    </button>
+    <button type="button" role="menuitemradio" data-vue="2" title="Fil de fer" aria-label="Fil de fer">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="#C9D1CC" stroke-width="1.2" stroke-linejoin="round" d="M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9M4 7.5h16M4 7.5L12 21l8-13.5"/></svg>
+    </button>
+  </div>
+  <button id="btn-vue" type="button" aria-haspopup="menu" aria-expanded="false"></button>
+</div>
 <script>
   // ------------------------------------------------------------------
   // Journal du viewer.
@@ -453,7 +475,10 @@ let modeleCourant = null;
 let couleursActives = true;
 const btnCouleurs = document.getElementById('btn-couleurs');
 const btnVue = document.getElementById('btn-vue');
-const NOMS_VUES = ['surface', 'surface + arêtes', 'fil de fer'];
+const zoneVue = document.getElementById('zone-vue');
+const menuVue = document.getElementById('menu-vue');
+const choixVue = Array.from(menuVue.querySelectorAll('[data-vue]'));
+const NOMS_VUES = ['surface lisse', 'facettes', 'fil de fer'];
 const modeVue = { value: 0 };
 
 function ajouterAretes(materiau) {
@@ -497,10 +522,24 @@ function desindexer() {
   });
 }
 
+function ouvrirMenuVue(ouvert) {
+  menuVue.hidden = !ouvert;
+  btnVue.setAttribute('aria-expanded', String(ouvert));
+}
+
 btnVue.addEventListener('click', function () {
-  modeVue.value = (modeVue.value + 1) % NOMS_VUES.length;
-  appliquerMateriaux();
+  ouvrirMenuVue(menuVue.hidden);
 });
+
+choixVue.forEach(choix => choix.addEventListener('click', function () {
+  modeVue.value = Number(choix.dataset.vue);
+  ouvrirMenuVue(false);
+  appliquerMateriaux();
+}));
+
+document.addEventListener('pointerdown', function (e) {
+  if (!zoneVue.contains(e.target)) ouvrirMenuVue(false);
+}, true);
 
 function appliquerMateriaux() {
   if (!modeleCourant) return;
@@ -516,7 +555,10 @@ function appliquerMateriaux() {
       }
     });
   });
-  btnVue.textContent = 'Vue : ' + NOMS_VUES[modeVue.value];
+  btnVue.innerHTML = choixVue[modeVue.value].innerHTML;
+  btnVue.title = 'Vue : ' + NOMS_VUES[modeVue.value];
+  btnVue.setAttribute('aria-label', btnVue.title);
+  choixVue.forEach((choix, i) => choix.setAttribute('aria-checked', String(i === modeVue.value)));
   btnCouleurs.textContent = couleursActives ? 'Couleurs : activees' : 'Couleurs : desactivees';
   btnCouleurs.setAttribute('aria-pressed', String(couleursActives));
 }
@@ -604,7 +646,8 @@ window.loadModel = function (url, extension) {
   clearMeshes();
   modeleCourant = null;
   btnCouleurs.hidden = true;
-  btnVue.hidden = true;
+  zoneVue.hidden = true;
+  ouvrirMenuVue(false);
   ajusterTaille();
 
   const ext = (extension || '').toLowerCase();
@@ -625,7 +668,7 @@ window.loadModel = function (url, extension) {
     modeleCourant = objet;
     appliquerMateriaux();
     centerAndFit(objet, ext);
-    btnVue.hidden = false;
+    zoneVue.hidden = false;
     ajusterTaille();
     reportLog(lisse ? AIDE : AIDE + ' · Modele tres lourd : lissage des courbes desactive.', false);
   };

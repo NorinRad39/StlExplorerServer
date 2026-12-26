@@ -9,7 +9,7 @@
         <local:PlateauDrawable x:Key="PlateauDrawable" />
     </ContentPage.Resources>
 
-    <Grid>
+    <Grid x:Name="RacinePage">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
@@ -308,7 +308,7 @@
                                                DragLeave="OnDossierDragLeave"
                                                Drop="OnDossierDrop" />
                     </Border.GestureRecognizers>
-                    <Grid>
+                    <Grid x:Name="PlateauGrille">
                         <GraphicsView Drawable="{StaticResource PlateauDrawable}" InputTransparent="True" />
                         <Image x:Name="ModeleImage" Aspect="AspectFit" Margin="22">
                             <Image.GestureRecognizers>

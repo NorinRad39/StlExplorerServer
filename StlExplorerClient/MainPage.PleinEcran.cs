@@ -7,6 +7,68 @@ namespace StlExplorerClient
         private bool _pleinEcran;
         private Thickness _margeSceneAvant;
         private double _espacementSceneAvant;
+        private bool _paysage;
+        private bool _reprendrePleinEcran;
+
+        /// <summary>
+        /// Vrai sur un téléphone Android tenu à l'horizontale.
+        /// </summary>
+        private static bool EstPaysageTelephone =>
+            DeviceInfo.Platform == DevicePlatform.Android
+            && DeviceInfo.Idiom == DeviceIdiom.Phone
+            && DeviceDisplay.Current.MainDisplayInfo.Orientation == DisplayOrientation.Landscape;
+
+        /// <summary>
+        /// Entre en plein écran au passage à l'horizontale et en sort au retour à la verticale.
+        /// </summary>
+        /// <param name="width">Largeur allouée à la page.</param>
+        /// <param name="height">Hauteur allouée à la page.</param>
+        protected override void OnSizeAllocated(double width, double height)
+        {
+            base.OnSizeAllocated(width, height);
+            if (width <= 0 || height <= 0) return;
+
+            var paysage = EstPaysageTelephone;
+            if (paysage == _paysage) return;
+            _paysage = paysage;
+
+            Dispatcher.Dispatch(() =>
+            {
+                if (paysage) EntrerPleinEcran();
+                else QuitterPleinEcran();
+                ActualiserBoutonsViewer();
+#if ANDROID
+                PleinEcranService.Reappliquer();
+#endif
+            });
+        }
+
+        /// <summary>
+        /// Affiche les boutons posés sur le modèle, sauf en plein écran à l'horizontale sur téléphone.
+        /// </summary>
+        private void ActualiserBoutonsViewer()
+        {
+            AppliquerBordABord(_pleinEcran && EstPaysageTelephone);
+            var visibles = Viewer3DWebView.IsVisible && !(_pleinEcran && EstPaysageTelephone);
+            BtnRetourImages.IsVisible = visibles;
+            BtnPleinEcran.IsVisible = visibles
+                && (DeviceInfo.Platform == DevicePlatform.WinUI || DeviceInfo.Platform == DevicePlatform.Android);
+        }
+
+        /// <summary>
+        /// Sur Android, retire ou rétablit le retrait de zone sûre autour du viewer.
+        /// </summary>
+        /// <param name="actif">Vrai pour occuper tout l'écran, encoche comprise.</param>
+        private void AppliquerBordABord(bool actif)
+        {
+#if ANDROID
+            foreach (var zone in new Layout[] { RacinePage, Corps, SceneColonne, PlateauGrille })
+            {
+                if (actif) zone.SafeAreaEdges = SafeAreaEdges.None;
+                else zone.ClearValue(Microsoft.Maui.Controls.Layout.SafeAreaEdgesProperty);
+            }
+#endif
+        }
 
         /// <summary>
         /// Entre en plein écran ou en sort.
@@ -40,6 +102,7 @@ namespace StlExplorerClient
             BrancherEchapViewer3D();
 #endif
             PleinEcranService.Activer(QuitterPleinEcran);
+            ActualiserBoutonsViewer();
         }
 
         /// <summary>
@@ -60,6 +123,7 @@ namespace StlExplorerClient
             AfficherHabillage(true);
             AdapterDisposition();
             BtnPleinEcran.Text = "Plein écran";
+            ActualiserBoutonsViewer();
         }
 
         /// <summary>

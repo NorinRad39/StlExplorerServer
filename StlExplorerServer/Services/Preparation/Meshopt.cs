@@ -59,4 +59,12 @@ internal static class Meshopt
     /// <summary>Réduit le nombre de triangles sans respecter la topologie.</summary>
     [DllImport(Lib)]
     internal static extern nuint meshopt_simplifySloppy(uint[] destination, uint[] indices, nuint indexCount, float[] vertexPositions, nuint vertexCount, nuint stride, byte[]? vertexLock, nuint targetIndexCount, float targetError, out float resultError);
+
+    /// <summary>Réduit le nombre de triangles en tenant compte d'attributs pondérés.</summary>
+    [DllImport(Lib)]
+    internal static extern nuint meshopt_simplifyWithAttributes(uint[] destination, uint[] indices, nuint indexCount, float[] vertexPositions, nuint vertexCount, nuint stride, float[] vertexAttributes, nuint attributeStride, float[] attributeWeights, nuint attributeCount, byte[]? vertexLock, nuint targetIndexCount, float targetError, uint options, out float resultError);
+
+    /// <summary>Encode des vecteurs unitaires en octaèdre avant compression.</summary>
+    [DllImport(Lib)]
+    internal static extern void meshopt_encodeFilterOct(short[] destination, nuint count, nuint stride, int bits, float[] data);
 }

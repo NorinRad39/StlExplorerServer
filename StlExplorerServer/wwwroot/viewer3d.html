@@ -471,9 +471,8 @@ function convertirMateriau(origine, plat) {
   return ajouterAretes(satine);
 }
 
-function clearMeshes() {
-  conteneur.traverse(c => {
-    if (c === conteneur) return;
+function libererObjet(objet) {
+  objet.traverse(c => {
     if (c.geometry) c.geometry.dispose();
     [c.material, c.userData.materielOrigine].flat().forEach(m => {
       if (!m || m === mat || m === matPlat) return;
@@ -481,6 +480,10 @@ function clearMeshes() {
       m.dispose();
     });
   });
+}
+
+function clearMeshes() {
+  conteneur.children.forEach(libererObjet);
   conteneur.clear();
   sol.visible = false;
 }
@@ -618,8 +621,9 @@ function demanderConfirmation(message, libelle) {
 }
 
 function confirmerHd(infos) {
-  return demanderConfirmation('Version complete : ' + infos.triangles.toLocaleString('fr-FR') + ' triangles, '
-    + formaterOctets(infos.octetsHd) + ' a telecharger. Le telephone peut manquer de memoire. Continuer ?',
+  const taille = infos.octetsHd ? ', ' + formaterOctets(infos.octetsHd) + ' a telecharger' : '';
+  return demanderConfirmation('Version complete : ' + infos.triangles.toLocaleString('fr-FR') + ' triangles'
+    + taille + '. Le telephone peut manquer de memoire. Continuer ?',
     'Charger');
 }
 
@@ -640,17 +644,48 @@ function annoncerVersionAllegee() {
     + ' · ' + trianglesAllege.toLocaleString('fr-FR') + ' sur ' + triangles.toLocaleString('fr-FR'), false);
 }
 
-function remplacerMaillage(geometrie) {
+function preparerCouleurs3mf(group) {
+  const plat = compterTriangles(group) > SEUIL_LISSAGE;
+  const convertis = new Map();
+  // Materiau d'origine (couleurs du 3MF) memorise pour la bascule. Le loader
+  // ne calcule pas les normales : sans elles, l'ombrage serait plat.
+  group.traverse(c => {
+    if (!c.isMesh) return;
+    const convertir = m => {
+      if (m.name === '__DEFAULT' && !c.geometry.attributes.color) return plat ? matPlat : mat;
+      if (!convertis.has(m)) convertis.set(m, convertirMateriau(m, plat));
+      return convertis.get(m);
+    };
+    c.material = Array.isArray(c.material) ? c.material.map(convertir) : convertir(c.material);
+    c.userData.materielOrigine = c.material;
+  });
+  return convertis.size > 0;
+}
+
+function preparerGeometriesObj(racine) {
+  racine.traverse(c => {
+    if (!c.isMesh) return;
+    const origine = c.geometry;
+    if (origine.index) {
+      c.geometry = origine.toNonIndexed();
+      origine.dispose();
+    }
+    if (!c.geometry.attributes.normal) c.geometry.computeVertexNormals();
+  });
+}
+
+function remplacerObjet(nouveau, extension) {
   const ancien = modeleCourant;
-  const nouveau = new THREE.Mesh(geometrie, mat);
   nouveau.rotation.copy(ancien.rotation);
   nouveau.position.copy(ancien.position);
-  appliquerNormales(nouveau, '.stl');
+  const avecCouleurs = extension === '.3mf' && preparerCouleurs3mf(nouveau);
+  appliquerNormales(nouveau, extension);
   conteneur.remove(ancien);
-  ancien.geometry.dispose();
+  libererObjet(ancien);
   conteneur.add(nouveau);
   modeleCourant = nouveau;
   appliquerMateriaux();
+  btnCouleurs.hidden = !avecCouleurs;
 }
 
 async function passerEnHd() {
@@ -661,10 +696,10 @@ async function passerEnHd() {
   if (courant !== apercuAllege) return;
   btnHd.disabled = true;
   try {
-    const geometrie = await chargerGeometriePreparee(courant.url, 'hd', courant.jeton);
-    if (courant !== apercuAllege) { geometrie.dispose(); return; }
+    const objet = await chargerObjetPrepare(courant.url, courant.extension, 'hd', courant.jeton);
+    if (courant !== apercuAllege) { libererObjet(objet); return; }
     if (tresGros) exigerConfirmationVues(courant.infos.triangles);
-    remplacerMaillage(geometrie);
+    remplacerObjet(objet, courant.extension);
     apercuAllege = null;
     btnHd.hidden = true;
     reportLog('Version complete · ' + courant.infos.triangles.toLocaleString('fr-FR') + ' triangles', false);
@@ -770,7 +805,7 @@ async function attendrePreparation(url, jeton) {
   return null;
 }
 
-async function chargerGeometriePreparee(url, niveau, jeton) {
+async function chargerScenePreparee(url, niveau, jeton) {
   const [{ GLTFLoader }, { MeshoptDecoder }] = await Promise.all([
     import('./vendor/three/addons/loaders/GLTFLoader.js'),
     import('./vendor/three/addons/libs/meshopt_decoder.module.js')
@@ -778,10 +813,15 @@ async function chargerGeometriePreparee(url, niveau, jeton) {
   if (!MeshoptDecoder.supported) throw new Error('WebAssembly indisponible');
   const gltf = await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder)
     .loadAsync(urlApercu(url, '') + '&niveau=' + niveau, creerSuiviTelechargement(jeton));
-  let geometrie = null;
-  gltf.scene.traverse(c => { if (c.isMesh) geometrie = c.geometry; });
-  if (!geometrie) throw new Error('Apercu sans maillage');
-  return geometrie;
+  if (!gltf.scene.getObjectByProperty('isMesh', true)) throw new Error('Apercu sans maillage');
+  return gltf.scene;
+}
+
+async function chargerObjetPrepare(url, extension, niveau, jeton) {
+  const racine = await chargerScenePreparee(url, niveau, jeton);
+  if (extension === '.stl') return new THREE.Mesh(racine.getObjectByProperty('isMesh', true).geometry, mat);
+  if (extension === '.obj') preparerGeometriesObj(racine);
+  return racine;
 }
 
 window.loadModel = function (url, extension) {
@@ -800,7 +840,6 @@ window.loadModel = function (url, extension) {
   ajusterTaille();
 
   const ext = (extension || '').toLowerCase();
-  const onProgress = creerSuiviTelechargement(jeton);
   const onError = function (err) {
     if (jeton !== jetonChargement) return;
     const detail = err && (err.message || err.type || err.status) ? (err.message || err.type || err.status) : err;
@@ -812,6 +851,7 @@ window.loadModel = function (url, extension) {
     reportLog('Analyse du modele...', false);
   };
   const afficher = function (objet) {
+    const avecCouleurs = ext === '.3mf' && preparerCouleurs3mf(objet);
     const lisse = appliquerNormales(objet, ext);
     conteneur.add(objet);
     modeleCourant = objet;
@@ -819,68 +859,27 @@ window.loadModel = function (url, extension) {
     centerAndFit(objet, ext);
     zoneVue.hidden = false;
     ajusterTaille();
+    btnCouleurs.hidden = !avecCouleurs;
     reportLog(lisse ? AIDE : AIDE + ' · Modele tres lourd : lissage des courbes desactive.', false);
   };
 
-  if (ext === '.stl') {
-    const chargerStlOriginal = function () {
-      new STLLoader().load(url, function (geometry) {
-        if (jeton !== jetonChargement) return;
-        surAnalyse();
-        afficher(new THREE.Mesh(geometry, mat));
-      }, creerSuiviTelechargement(jeton), onError);
-    };
-    if (!mobile) {
-      chargerStlOriginal();
-    } else {
-      (async () => {
-        let infos = null, geometrie = null, niveau = 'hd';
-        try {
-          infos = await attendrePreparation(url, jeton);
-          if (jeton !== jetonChargement) return;
-          if (infos) {
-            niveau = infos.allege ? 'allege' : 'hd';
-            if (niveau === 'hd' && infos.triangles >= SEUIL_AVERTISSEMENT_HD) {
-              if (!await confirmerHd(infos)) {
-                if (jeton === jetonChargement) reportLog('Modele non charge.', false);
-                return;
-              }
-              exigerConfirmationVues(infos.triangles);
-            }
-            geometrie = await chargerGeometriePreparee(url, niveau, jeton);
-          }
-        } catch (e) {
-          window.__viewerLog.push('Apercu prepare indisponible : ' + e.message);
-        }
-        if (jeton !== jetonChargement) return;
-        if (!geometrie) {
-          if (infos && infos.triangles >= SEUIL_AVERTISSEMENT_HD) {
-            const original = { triangles: infos.triangles, octetsHd: 84 + 50 * infos.triangles };
-            if (!await confirmerHd(original)) {
-              if (jeton === jetonChargement) reportLog('Modele non charge.', false);
-              return;
-            }
-            exigerConfirmationVues(infos.triangles);
-          }
-          chargerStlOriginal();
-          return;
-        }
-        surAnalyse();
-        afficher(new THREE.Mesh(geometrie, mat));
-        if (niveau === 'allege') {
-          apercuAllege = { url, jeton, infos };
-          btnHd.hidden = false;
-          annoncerVersionAllegee();
-        }
-      })();
-    }
-  } else if (ext === '.obj') {
+  const chargerStlOriginal = function () {
+    new STLLoader().load(url, function (geometry) {
+      if (jeton !== jetonChargement) return;
+      surAnalyse();
+      afficher(new THREE.Mesh(geometry, mat));
+    }, creerSuiviTelechargement(jeton), onError);
+  };
+
+  const chargerObjOriginal = function () {
     new OBJLoader().load(url, function (group) {
       if (jeton !== jetonChargement) return;
       surAnalyse();
       afficher(group);
-    }, onProgress, onError);
-  } else if (ext === '.3mf') {
+    }, creerSuiviTelechargement(jeton), onError);
+  };
+
+  const charger3mfOriginal = function () {
     const fichier = new THREE.FileLoader();
     fichier.setResponseType('arraybuffer');
     fichier.load(url, function (donnees) {
@@ -894,25 +893,59 @@ window.loadModel = function (url, extension) {
         onError(err);
         return;
       }
-      const plat = compterTriangles(group) > SEUIL_LISSAGE;
-      const convertis = new Map();
-      // Materiau d'origine (couleurs du 3MF) memorise pour la bascule. Le loader
-      // ne calcule pas les normales : sans elles, l'ombrage serait plat.
-      group.traverse(c => {
-        if (!c.isMesh) return;
-        const convertir = m => {
-          if (m.name === '__DEFAULT' && !c.geometry.attributes.color) return plat ? matPlat : mat;
-          if (!convertis.has(m)) convertis.set(m, convertirMateriau(m, plat));
-          return convertis.get(m);
-        };
-        c.material = Array.isArray(c.material) ? c.material.map(convertir) : convertir(c.material);
-        c.userData.materielOrigine = c.material;
-      });
       afficher(group);
-      btnCouleurs.hidden = convertis.size === 0;
-    }, onProgress, onError);
-  } else {
+    }, creerSuiviTelechargement(jeton), onError);
+  };
+
+  const chargerSurTelephone = async function (chargerOriginal) {
+    let infos = null, objet = null, niveau = 'hd';
+    try {
+      infos = await attendrePreparation(url, jeton);
+      if (jeton !== jetonChargement) return;
+      if (infos) {
+        niveau = infos.allege ? 'allege' : 'hd';
+        if (niveau === 'hd' && infos.triangles >= SEUIL_AVERTISSEMENT_HD) {
+          if (!await confirmerHd(infos)) {
+            if (jeton === jetonChargement) reportLog('Modele non charge.', false);
+            return;
+          }
+          exigerConfirmationVues(infos.triangles);
+        }
+        objet = await chargerObjetPrepare(url, ext, niveau, jeton);
+      }
+    } catch (e) {
+      window.__viewerLog.push('Apercu prepare indisponible : ' + e.message);
+    }
+    if (jeton !== jetonChargement) return;
+    if (!objet) {
+      if (infos && infos.triangles >= SEUIL_AVERTISSEMENT_HD) {
+        const original = { triangles: infos.triangles, octetsHd: ext === '.stl' ? 84 + 50 * infos.triangles : null };
+        if (!await confirmerHd(original)) {
+          if (jeton === jetonChargement) reportLog('Modele non charge.', false);
+          return;
+        }
+        exigerConfirmationVues(infos.triangles);
+      }
+      chargerOriginal();
+      return;
+    }
+    surAnalyse();
+    afficher(objet);
+    if (niveau === 'allege') {
+      apercuAllege = { url, extension: ext, jeton, infos };
+      btnHd.hidden = false;
+      annoncerVersionAllegee();
+    }
+  };
+
+  const chargeursOriginaux = { '.stl': chargerStlOriginal, '.obj': chargerObjOriginal, '.3mf': charger3mfOriginal };
+  const chargerOriginal = chargeursOriginaux[ext];
+  if (!chargerOriginal) {
     reportLog('Extension non geree par l\'apercu 3D : ' + ext, true);
+  } else if (mobile) {
+    chargerSurTelephone(chargerOriginal);
+  } else {
+    chargerOriginal();
   }
 };
 

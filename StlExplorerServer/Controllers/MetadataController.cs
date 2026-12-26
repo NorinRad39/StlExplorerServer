@@ -649,7 +649,7 @@ namespace StlExplorerServer.Controllers
         }
 
         /// <summary>
-        /// Indique l'état de l'aperçu compact d'un STL et lance sa préparation s'il manque.
+        /// Indique l'état de l'aperçu compact d'un STL, OBJ ou 3MF et lance sa préparation s'il manque.
         /// </summary>
         /// <returns>
         /// Un objet <c>{ etat }</c> valant « pret », « preparation », « attente » ou « indisponible ».
@@ -687,7 +687,7 @@ namespace StlExplorerServer.Controllers
         }
 
         /// <summary>
-        /// Sert l'aperçu compact (GLB) déjà préparé d'un STL.
+        /// Sert l'aperçu compact (GLB) déjà préparé d'un STL, OBJ ou 3MF.
         /// </summary>
         /// <param name="id">Identifiant du modèle.</param>
         /// <param name="nom">Nom du fichier, ou de l'entrée si une archive est indiquée.</param>
@@ -720,19 +720,18 @@ namespace StlExplorerServer.Controllers
                 new Microsoft.Net.Http.Headers.EntityTagHeaderValue($"\"{etiquette}\""), enableRangeProcessing: true);
         }
 
-        /// <summary>Indique si le fichier demandé peut être préparé (STL uniquement).</summary>
-        private static bool EstPreparable(string nom) =>
-            Path.GetExtension(nom).Equals(".stl", StringComparison.OrdinalIgnoreCase);
+        /// <summary>Indique si le fichier demandé peut être préparé (STL, OBJ ou 3MF).</summary>
+        private static bool EstPreparable(string nom) => ConvertisseurModele.TailleMinimale(nom) != null;
 
         /// <summary>
-        /// Résout et contrôle la source d'un aperçu : le STL lui-même, ou l'archive qui le contient.
+        /// Résout et contrôle la source d'un aperçu : le modèle lui-même, ou l'archive qui le contient.
         /// </summary>
         /// <param name="id">Identifiant du modèle.</param>
         /// <param name="nom">Nom du fichier, ou de l'entrée si une archive est indiquée.</param>
         /// <param name="archive">Nom de l'archive, ou <c>null</c>.</param>
         /// <param name="repository">Accès aux modèles.</param>
         /// <param name="configuration">Configuration des bases autorisées.</param>
-        /// <param name="source">Chemin contrôlé du STL ou de l'archive.</param>
+        /// <param name="source">Chemin contrôlé du modèle ou de l'archive.</param>
         /// <param name="entree">Nom de l'entrée dans l'archive, ou <c>null</c>.</param>
         /// <returns>La réponse d'erreur, ou <c>null</c> si la source est acceptée.</returns>
         private IActionResult? ResoudreSourceApercu(

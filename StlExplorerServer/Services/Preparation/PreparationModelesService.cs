@@ -32,7 +32,7 @@ public sealed class PreparationModelesService : BackgroundService
     public const string EtatIndisponible = "indisponible";
 
     /// <summary>Version du convertisseur, à augmenter quand le format produit change.</summary>
-    private const string VersionConvertisseur = "2";
+    private const string VersionConvertisseur = "3";
 
     /// <summary>Nombre maximal de conversions en file.</summary>
     private const int CapaciteFile = 20;
@@ -48,6 +48,12 @@ public sealed class PreparationModelesService : BackgroundService
 
     /// <summary>Suffixe des aperçus de la première version, supprimés au démarrage.</summary>
     private const string SuffixeAncienApercu = ".complet.glb";
+
+    /// <summary>Suffixe des aperçus complets de la deuxième version, supprimés au démarrage.</summary>
+    private const string SuffixeApercuDeuxiemeVersion = ".v2.complet.glb";
+
+    /// <summary>Suffixe des aperçus allégés de la deuxième version, supprimés au démarrage.</summary>
+    private const string SuffixeApercuAllegeDeuxiemeVersion = ".v2.allege.glb";
 
     /// <summary>Suffixe d'un aperçu en cours d'écriture.</summary>
     private const string SuffixeTemporaire = ".tmp";
@@ -125,7 +131,7 @@ public sealed class PreparationModelesService : BackgroundService
     }
 
     /// <summary>Indique l'état d'un aperçu et met sa conversion en file s'il manque.</summary>
-    /// <param name="source">Chemin contrôlé du STL ou de l'archive.</param>
+    /// <param name="source">Chemin contrôlé du modèle ou de l'archive.</param>
     /// <param name="entree">Nom de l'entrée dans l'archive, ou <c>null</c>.</param>
     /// <returns>
     /// <see cref="EtatPret"/>, <see cref="EtatPreparation"/>, <see cref="EtatAttente"/>
@@ -134,7 +140,7 @@ public sealed class PreparationModelesService : BackgroundService
     public string Demander(string source, string? entree)
     {
         if (!_actif) return EtatIndisponible;
-        if (entree == null && new FileInfo(source).Length < ConvertisseurModele.TailleMinimale)
+        if (entree == null && new FileInfo(source).Length < ConvertisseurModele.TailleMinimale(source))
             return EtatIndisponible;
         if (TrouverApercu(source, entree) != null) return EtatPret;
 
@@ -149,7 +155,7 @@ public sealed class PreparationModelesService : BackgroundService
     }
 
     /// <summary>Renvoie le fichier d'un aperçu déjà préparé et rafraîchit sa date d'usage.</summary>
-    /// <param name="source">Chemin contrôlé du STL ou de l'archive.</param>
+    /// <param name="source">Chemin contrôlé du modèle ou de l'archive.</param>
     /// <param name="entree">Nom de l'entrée dans l'archive, ou <c>null</c>.</param>
     /// <param name="allege"><c>true</c> pour la version allégée, <c>false</c> pour la version complète.</param>
     /// <returns>Le chemin du GLB, ou <c>null</c> si le niveau demandé n'existe pas.</returns>
@@ -170,7 +176,7 @@ public sealed class PreparationModelesService : BackgroundService
     }
 
     /// <summary>Décrit un aperçu déjà préparé, et supprime un aperçu illisible.</summary>
-    /// <param name="source">Chemin contrôlé du STL ou de l'archive.</param>
+    /// <param name="source">Chemin contrôlé du modèle ou de l'archive.</param>
     /// <param name="entree">Nom de l'entrée dans l'archive, ou <c>null</c>.</param>
     /// <returns>La description, ou <c>null</c> si l'aperçu manque ou est illisible.</returns>
     public DescriptionApercu? Decrire(string source, string? entree)
@@ -346,7 +352,9 @@ public sealed class PreparationModelesService : BackgroundService
                 var nom = Path.GetFileName(fichier);
                 if (EstFichierDuService(nom, SuffixeTemporaire) || EstFichierDuService(nom, SuffixeExtraction)
                     || EstFichierDuService(nom, SuffixeTemporaireAllege) || EstFichierDuService(nom, SuffixeAncienApercu)
-                    || EstFichierDuService(nom, SuffixePartiel) || EstFichierDuService(nom, SuffixePartielAllege))
+                    || EstFichierDuService(nom, SuffixePartiel) || EstFichierDuService(nom, SuffixePartielAllege)
+                    || EstFichierDuService(nom, SuffixeApercuDeuxiemeVersion)
+                    || EstFichierDuService(nom, SuffixeApercuAllegeDeuxiemeVersion))
                     Supprimer(fichier);
             }
         }
@@ -391,7 +399,7 @@ public sealed class PreparationModelesService : BackgroundService
 
     /// <summary>Conversion à effectuer.</summary>
     /// <param name="Cle">Clé de cache.</param>
-    /// <param name="Source">Chemin du STL ou de l'archive.</param>
+    /// <param name="Source">Chemin du modèle ou de l'archive.</param>
     /// <param name="Entree">Nom de l'entrée dans l'archive, ou <c>null</c>.</param>
     private sealed record Demande(string Cle, string Source, string? Entree);
 }

@@ -4,13 +4,7 @@ using SharpCompress.Archives;
 
 namespace StlExplorerServer.Services.Preparation;
 
-/// <summary>Maillage indexé, entre la lecture du STL et l'encodage.</summary>
-/// <param name="Positions">Trois flottants par sommet.</param>
-/// <param name="Indices">Trois index par triangle.</param>
-/// <param name="NombreSommets">Nombre de sommets distincts.</param>
-internal sealed record MaillageIndexe(float[] Positions, uint[] Indices, int NombreSommets);
-
-/// <summary>Conversion d'un STL en GLB compressé, exécutée dans un processus séparé.</summary>
+/// <summary>Conversion d'un STL, d'un OBJ ou d'un 3MF en GLB compressé, exécutée dans un processus séparé.</summary>
 internal static class ConvertisseurModele
 {
     /// <summary>Code de sortie d'une conversion réussie.</summary>
@@ -19,11 +13,8 @@ internal static class ConvertisseurModele
     /// <summary>Code de sortie d'une conversion en échec.</summary>
     public const int CodeEchec = 2;
 
-    /// <summary>Code de sortie d'une source trop petite ou trop grosse pour être préparée.</summary>
+    /// <summary>Code de sortie d'une source trop petite, trop grosse ou non gérée.</summary>
     public const int CodeInutile = 3;
-
-    /// <summary>Taille du STL en dessous de laquelle la préparation n'apporte rien.</summary>
-    public const long TailleMinimale = 5 * 1024 * 1024;
 
     /// <summary>Taille maximale d'une entrée d'archive à extraire.</summary>
     private const long TailleEntreeMaximale = 2L * 1024 * 1024 * 1024;
@@ -34,20 +25,15 @@ internal static class ConvertisseurModele
     /// <summary>Suffixe d'un GLB en cours d'écriture, renommé une fois complet.</summary>
     public const string SuffixePartiel = ".partiel";
 
-    /// <summary>Nombre de triangles visé pour la version allégée.</summary>
-    private const int TrianglesCibleAllege = 300_000;
-
-    /// <summary>Nombre de triangles au-delà duquel une version allégée est produite.</summary>
-    private const int SeuilDecimationTriangles = 600_000;
-
-    /// <summary>Nombre maximal de triangles accepté pour la version allégée.</summary>
-    private const int TrianglesMaximumAllege = 450_000;
-
-    /// <summary>Nombre minimal de triangles accepté pour la version allégée.</summary>
-    private const int TrianglesMinimumAllege = 1_000;
-
-    /// <summary>Option de meshoptimizer qui autorise la suppression des petites pièces détachées.</summary>
-    private const uint OptionElagage = 1 << 3;
+    /// <summary>Taille en dessous de laquelle la préparation n'apporte rien, selon le format.</summary>
+    /// <param name="nom">Nom ou chemin du modèle.</param>
+    /// <returns>La taille en octets, ou <c>null</c> si le format n'est pas géré.</returns>
+    public static long? TailleMinimale(string nom) => Path.GetExtension(nom).ToLowerInvariant() switch
+    {
+        ".stl" or ".obj" => 5 * 1024 * 1024,
+        ".3mf" => 1024 * 1024,
+        _ => null
+    };
 
     /// <summary>Exécute la commande <c>--preparer source destination [entrée]</c>.</summary>
     /// <param name="args">Arguments du programme, <c>--preparer</c> compris.</param>
@@ -68,30 +54,35 @@ internal static class ConvertisseurModele
         try
         {
             var chronometre = Stopwatch.StartNew();
-            var stl = source;
-            if (entree != null)
+            var nom = entree ?? source;
+            if (TailleMinimale(nom) is not { } minimum)
             {
-                if (!Extraire(source, entree, extraction)) return CodeInutile;
-                stl = extraction;
+                Console.Error.WriteLine($"Format non géré : {Path.GetExtension(nom)}");
+                return CodeInutile;
             }
 
-            if (new FileInfo(stl).Length < TailleMinimale) return CodeInutile;
-            var sommets = LectureStl.Lire(stl);
-            if (sommets == null) return CodeInutile;
+            var fichier = source;
+            if (entree != null)
+            {
+                if (!Extraire(source, entree, extraction, minimum)) return CodeInutile;
+                fichier = extraction;
+            }
 
-            var maillage = Indexer(ref sommets);
-            Recentrer(maillage);
-            EncoderPuisRenommer(maillage, destination);
+            if (new FileInfo(fichier).Length < minimum) return CodeInutile;
+            var scene = Lire(fichier, Path.GetExtension(nom).ToLowerInvariant());
+            if (scene == null) return CodeInutile;
 
-            var trianglesAllege = 0;
+            EncoderPuisRenommer(scene, destination);
+
+            long trianglesAllege = 0;
             var methode = "aucune";
             try
             {
-                var allege = Alleger(maillage, out methode);
+                var allege = Allegement.Alleger(scene, out methode);
                 if (allege != null)
                 {
                     EncoderPuisRenommer(allege, destination + SuffixeAllege);
-                    trianglesAllege = allege.Indices.Length / 3;
+                    trianglesAllege = allege.TrianglesAffiches;
                 }
             }
             catch (Exception ex)
@@ -103,11 +94,17 @@ internal static class ConvertisseurModele
 
             using var processus = Process.GetCurrentProcess();
             Console.WriteLine(
-                $"triangles={maillage.Indices.Length / 3} sommets={maillage.NombreSommets} "
+                $"triangles={scene.TrianglesAffiches} "
+                + $"sommets={scene.Maillages.Sum(m => m.Primitives.Sum(p => (long)p.NombreSommets))} "
                 + $"octets={new FileInfo(destination).Length} duree={chronometre.Elapsed.TotalSeconds:F1}s "
                 + $"pic={processus.PeakWorkingSet64 / (1024 * 1024)}Mo "
                 + $"trianglesAllege={trianglesAllege} methode={methode}");
             return CodeReussi;
+        }
+        catch (FormatNonGereException ex)
+        {
+            Console.Error.WriteLine($"Format non géré : {ex.Message}");
+            return CodeInutile;
         }
         catch (Exception ex)
         {
@@ -120,16 +117,35 @@ internal static class ConvertisseurModele
         }
     }
 
+    /// <summary>Lit le modèle avec le lecteur de son format.</summary>
+    /// <returns>La scène, ou <c>null</c> si le STL dépasse le plafond de triangles.</returns>
+    private static SceneModele? Lire(string chemin, string extension) => extension switch
+    {
+        ".obj" => LectureObj.Lire(chemin),
+        ".3mf" => Lecture3mf.Lire(chemin),
+        _ => LireStl(chemin)
+    };
+
+    /// <summary>Lit un STL en une scène d'une seule primitive centrée.</summary>
+    private static SceneModele? LireStl(string chemin)
+    {
+        var coins = LectureStl.Lire(chemin);
+        if (coins == null) return null;
+        var (positions, indices) = Geometrie.Fusionner(ref coins, 3);
+        Geometrie.Deplacer(positions, Geometrie.Centre([positions]));
+        return SceneModele.Unique(new Primitive(positions, null, null, indices, null));
+    }
+
     /// <summary>Extrait une entrée d'archive ZIP, RAR ou 7z vers un fichier au nom imposé.</summary>
     /// <returns><c>false</c> si la taille de l'entrée ne justifie ou ne permet pas la préparation.</returns>
-    private static bool Extraire(string cheminArchive, string entree, string destination)
+    private static bool Extraire(string cheminArchive, string entree, string destination, long minimum)
     {
         if (Path.GetExtension(cheminArchive).Equals(".zip", StringComparison.OrdinalIgnoreCase))
         {
             using var zip = ZipFile.OpenRead(cheminArchive);
             var entreeZip = zip.GetEntry(entree)
                 ?? throw new FileNotFoundException("Fichier introuvable dans l'archive ZIP.");
-            if (!EstExtractible(entreeZip.Length)) return false;
+            if (!EstExtractible(entreeZip.Length, minimum)) return false;
             using var contenuZip = entreeZip.Open();
             Copier(contenuZip, destination);
             return true;
@@ -139,118 +155,21 @@ internal static class ConvertisseurModele
         var trouvee = archive.Entries.FirstOrDefault(e =>
                 !e.IsDirectory && string.Equals(e.Key, entree, StringComparison.OrdinalIgnoreCase))
             ?? throw new FileNotFoundException("Fichier introuvable dans l'archive.");
-        if (!EstExtractible(trouvee.Size)) return false;
+        if (!EstExtractible(trouvee.Size, minimum)) return false;
         using var contenu = trouvee.OpenEntryStream();
         Copier(contenu, destination);
         return true;
     }
 
     /// <summary>Indique si une entrée de cette taille doit être extraite.</summary>
-    private static bool EstExtractible(long taille) =>
-        taille >= TailleMinimale && taille <= TailleEntreeMaximale;
+    private static bool EstExtractible(long taille, long minimum) =>
+        taille >= minimum && taille <= TailleEntreeMaximale;
 
     /// <summary>Écrit un flux dans un fichier.</summary>
     private static void Copier(Stream contenu, string destination)
     {
         using var sortie = File.Create(destination);
         contenu.CopyTo(sortie, 1024 * 1024);
-    }
-
-    /// <summary>Fusionne les sommets identiques et optimise l'ordre des triangles et des sommets.</summary>
-    /// <param name="sommets">Sommets lus, libérés dès qu'ils ont été recopiés.</param>
-    private static MaillageIndexe Indexer(ref float[]? sommets)
-    {
-        var nombre = sommets!.Length / 3;
-        var correspondance = new uint[nombre];
-        var uniques = (int)Meshopt.meshopt_generateVertexRemap(
-            correspondance, null, (nuint)nombre, sommets, (nuint)nombre, 12);
-
-        var indices = new uint[nombre];
-        Meshopt.meshopt_remapIndexBuffer(indices, null, (nuint)nombre, correspondance);
-        var positions = new float[uniques * 3];
-        Meshopt.meshopt_remapVertexBuffer(positions, sommets, (nuint)nombre, 12, correspondance);
-        sommets = null;
-
-        Meshopt.meshopt_optimizeVertexCache(indices, indices, (nuint)nombre, (nuint)uniques);
-        var utilises = (int)Meshopt.meshopt_optimizeVertexFetch(
-            positions, indices, (nuint)nombre, positions, (nuint)uniques, 12);
-
-        return new MaillageIndexe(positions, indices, utilises);
-    }
-
-    /// <summary>Produit une version décimée d'un gros maillage, sans modifier l'original.</summary>
-    /// <param name="maillage">Maillage complet, recentré.</param>
-    /// <param name="methode">Méthode retenue, ou « aucune ».</param>
-    /// <returns>Le maillage allégé, ou <c>null</c> si le maillage est trop petit ou irréductible.</returns>
-    private static MaillageIndexe? Alleger(MaillageIndexe maillage, out string methode)
-    {
-        methode = "aucune";
-        if (maillage.Indices.Length / 3 <= SeuilDecimationTriangles) return null;
-
-        var destination = new uint[maillage.Indices.Length];
-        var nombreSource = (nuint)maillage.Indices.Length;
-        var nombreSommets = (nuint)maillage.NombreSommets;
-        var cible = (nuint)(TrianglesCibleAllege * 3);
-
-        var nombre = (int)Meshopt.meshopt_simplify(
-            destination, maillage.Indices, nombreSource, maillage.Positions, nombreSommets, 12,
-            cible, 0.01f, 0, out _);
-        var retenue = "simplify";
-
-        if (nombre / 3 > TrianglesMaximumAllege)
-        {
-            nombre = (int)Meshopt.meshopt_simplify(
-                destination, maillage.Indices, nombreSource, maillage.Positions, nombreSommets, 12,
-                cible, 0.05f, OptionElagage, out _);
-            retenue = "prune";
-        }
-
-        if (!EstAllegeAcceptable(nombre))
-        {
-            nombre = (int)Meshopt.meshopt_simplifySloppy(
-                destination, maillage.Indices, nombreSource, maillage.Positions, nombreSommets, 12,
-                null, cible, 1f, out _);
-            retenue = "sloppy";
-            if (!EstAllegeAcceptable(nombre)) return null;
-        }
-
-        var indices = destination.AsSpan(0, nombre).ToArray();
-        Meshopt.meshopt_optimizeVertexCache(indices, indices, (nuint)nombre, nombreSommets);
-        var positions = new float[maillage.NombreSommets * 3];
-        var utilises = (int)Meshopt.meshopt_optimizeVertexFetch(
-            positions, indices, (nuint)nombre, maillage.Positions, nombreSommets, 12);
-
-        methode = retenue;
-        return new MaillageIndexe(positions, indices, utilises);
-    }
-
-    /// <summary>Indique si un nombre d'index donne une version allégée utilisable.</summary>
-    private static bool EstAllegeAcceptable(int nombreIndex) =>
-        nombreIndex / 3 >= TrianglesMinimumAllege && nombreIndex / 3 <= TrianglesMaximumAllege;
-
-    /// <summary>Place le milieu de la boîte englobante à l'origine.</summary>
-    private static void Recentrer(MaillageIndexe maillage)
-    {
-        var (min, max) = Bornes(maillage.Positions, maillage.NombreSommets);
-        for (var i = 0; i < maillage.NombreSommets * 3; i++)
-        {
-            var axe = i % 3;
-            maillage.Positions[i] -= (float)(((double)min[axe] + max[axe]) / 2);
-        }
-    }
-
-    /// <summary>Calcule la boîte englobante des sommets.</summary>
-    private static (float[] Min, float[] Max) Bornes(float[] positions, int nombreSommets)
-    {
-        float[] min = [float.MaxValue, float.MaxValue, float.MaxValue];
-        float[] max = [float.MinValue, float.MinValue, float.MinValue];
-        for (var i = 0; i < nombreSommets * 3; i++)
-        {
-            var axe = i % 3;
-            min[axe] = Math.Min(min[axe], positions[i]);
-            max[axe] = Math.Max(max[axe], positions[i]);
-        }
-        return (min, max);
     }
 
     /// <summary>Calcule la boîte englobante des valeurs telles que le décodeur les restituera.</summary>
@@ -272,42 +191,88 @@ internal static class ConvertisseurModele
     /// Écrit le GLB sous un nom partiel puis le renomme, pour qu'un arrêt brutal
     /// ne laisse jamais de fichier incomplet sous le nom attendu.
     /// </summary>
-    private static void EncoderPuisRenommer(MaillageIndexe maillage, string destination)
+    private static void EncoderPuisRenommer(SceneModele scene, string destination)
     {
         var partiel = destination + SuffixePartiel;
-        Encoder(maillage, partiel);
+        Encoder(scene, partiel);
         File.Move(partiel, destination, overwrite: true);
     }
 
-    /// <summary>Filtre, compresse et écrit le maillage en GLB.</summary>
-    private static void Encoder(MaillageIndexe maillage, string destination)
+    /// <summary>Filtre, compresse et écrit la scène en GLB.</summary>
+    private static void Encoder(SceneModele scene, string destination)
     {
-        var nombreSommets = maillage.NombreSommets;
-        var nombreIndex = maillage.Indices.Length;
+        Meshopt.meshopt_encodeIndexVersion(1);
+        var maillages = scene.Maillages.Select(m => m.Primitives.Select(Compresser).ToList()).ToList();
+        EcritureGlb.Ecrire(destination, scene, maillages);
+    }
+
+    /// <summary>Filtre et compresse les tampons d'une primitive.</summary>
+    private static PrimitiveCompressee Compresser(Primitive primitive)
+    {
+        var nombreSommets = primitive.NombreSommets;
+        var nombreIndex = primitive.Indices.Length;
 
         var filtres = new int[nombreSommets * 3];
-        Meshopt.meshopt_encodeFilterExp(filtres, (nuint)nombreSommets, 12, 18, maillage.Positions, 2);
+        Meshopt.meshopt_encodeFilterExp(filtres, (nuint)nombreSommets, 12, 18, primitive.Positions, 2);
+        var positions = new Flux(
+            CompresserSommets(filtres, nombreSommets, 12), nombreSommets, 12, 5126, "VEC3", Filtre: "EXPONENTIAL");
 
-        var sommets = new byte[(int)Meshopt.meshopt_encodeVertexBufferBound((nuint)nombreSommets, 12)];
-        var longueurSommets = (int)Meshopt.meshopt_encodeVertexBufferLevel(
-            sommets, (nuint)sommets.Length, filtres, (nuint)nombreSommets, 12, level: 2, version: 0);
-        if (longueurSommets == 0) throw new InvalidOperationException("Compression des sommets en échec.");
-
-        Meshopt.meshopt_encodeIndexVersion(1);
         var index = new byte[(int)Meshopt.meshopt_encodeIndexBufferBound((nuint)nombreIndex, (nuint)nombreSommets)];
         var longueurIndex = (int)Meshopt.meshopt_encodeIndexBuffer(
-            index, (nuint)index.Length, maillage.Indices, (nuint)nombreIndex);
+            index, (nuint)index.Length, primitive.Indices, (nuint)nombreIndex);
         if (longueurIndex == 0) throw new InvalidOperationException("Compression des index en échec.");
 
         var (min, max) = BornesFiltrees(filtres);
 
-        EcritureGlb.Ecrire(
-            destination,
-            sommets.AsSpan(0, longueurSommets),
-            index.AsSpan(0, longueurIndex),
-            nombreSommets,
-            nombreIndex,
+        return new PrimitiveCompressee(
+            positions,
+            primitive.Couleurs == null ? null : CompresserCouleurs(primitive.Couleurs),
+            primitive.Normales == null ? null : CompresserNormales(primitive.Normales),
+            new Flux(index.AsSpan(0, longueurIndex).ToArray(), nombreIndex, 4, 5125, "SCALAR"),
             min,
-            max);
+            max,
+            primitive.Materiau);
+    }
+
+    /// <summary>Compresse un tampon de sommets donné en mots de 32 bits.</summary>
+    private static byte[] CompresserSommets(int[] mots, int nombreSommets, int pas)
+    {
+        var tampon = new byte[(int)Meshopt.meshopt_encodeVertexBufferBound((nuint)nombreSommets, (nuint)pas)];
+        var longueur = (int)Meshopt.meshopt_encodeVertexBufferLevel(
+            tampon, (nuint)tampon.Length, mots, (nuint)nombreSommets, (nuint)pas, level: 2, version: 0);
+        if (longueur == 0) throw new InvalidOperationException("Compression des sommets en échec.");
+        return tampon.AsSpan(0, longueur).ToArray();
+    }
+
+    /// <summary>Quantifie des couleurs linéaires sur 16 bits, avec deux octets de remplissage.</summary>
+    private static Flux CompresserCouleurs(float[] couleurs)
+    {
+        var nombre = couleurs.Length / 3;
+        var mots = new int[nombre * 2];
+        for (var i = 0; i < nombre; i++)
+        {
+            mots[i * 2] = Quantifier(couleurs[i * 3]) | (Quantifier(couleurs[i * 3 + 1]) << 16);
+            mots[i * 2 + 1] = Quantifier(couleurs[i * 3 + 2]);
+        }
+        return new Flux(CompresserSommets(mots, nombre, 8), nombre, 8, 5123, "VEC3", Normalise: true);
+    }
+
+    /// <summary>Ramène une composante de 0 à 1 sur un entier non signé de 16 bits.</summary>
+    private static int Quantifier(float valeur) => (int)MathF.Round(Math.Clamp(valeur, 0f, 1f) * 65535f);
+
+    /// <summary>Encode des normales en octaèdre sur 12 bits.</summary>
+    private static Flux CompresserNormales(float[] normales)
+    {
+        var nombre = normales.Length / 3;
+        var source = new float[nombre * 4];
+        for (var i = 0; i < nombre; i++) Array.Copy(normales, i * 3, source, i * 4, 3);
+
+        var filtres = new short[nombre * 4];
+        Meshopt.meshopt_encodeFilterOct(filtres, (nuint)nombre, 8, 12, source);
+        var mots = new int[nombre * 2];
+        Buffer.BlockCopy(filtres, 0, mots, 0, nombre * 8);
+
+        return new Flux(
+            CompresserSommets(mots, nombre, 8), nombre, 8, 5122, "VEC3", Normalise: true, Filtre: "OCTAHEDRAL");
     }
 }

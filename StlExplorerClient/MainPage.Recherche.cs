@@ -23,6 +23,11 @@
         private bool _actualisationRecherchePrevue;
 
         /// <summary>
+        /// Vrai pendant qu'un rechargement des modèles est demandé par l'ouverture d'une liste.
+        /// </summary>
+        private bool _rechargementEnCours;
+
+        /// <summary>
         /// Dernière famille choisie, pour replacer la liste au même endroit.
         /// </summary>
         private string? _dernierChoixFamille;
@@ -93,7 +98,9 @@
                 champ.Completed += OnRechercheValidee;
                 ConteneurDe(champ).PropertyChanged += (_, e) =>
                 {
-                    if (e.PropertyName == nameof(VisualElement.IsVisible)) ActualiserModeRecherche();
+                    if (e.PropertyName != nameof(VisualElement.IsVisible)) return;
+                    ActualiserModeRecherche();
+                    if (ConteneurDe(champ).IsVisible) _ = RechargerModelesSiAbsentsAsync();
                 };
 #if ANDROID
                 champ.HandlerChanged += (_, _) =>
@@ -126,6 +133,28 @@
                     };
                 };
 #endif
+            }
+        }
+
+        /// <summary>
+        /// Redemande les modèles au serveur quand une liste s'ouvre alors qu'aucun n'est chargé,
+        /// par exemple après un démarrage hors du réseau de la maison.
+        /// </summary>
+        private async Task RechargerModelesSiAbsentsAsync()
+        {
+            if (_rechargementEnCours || _allModeles.Count > 0) return;
+
+            _rechargementEnCours = true;
+            try
+            {
+                await RafraichirModelesAsync();
+
+                if (_allModeles.Count > 0 && ChampListeOuverte() is { } champ)
+                    ActualiserSuggestions(champ, champ.Text ?? "");
+            }
+            finally
+            {
+                _rechargementEnCours = false;
             }
         }
 

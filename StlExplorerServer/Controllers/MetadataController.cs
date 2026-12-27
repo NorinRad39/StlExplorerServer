@@ -215,6 +215,9 @@ namespace StlExplorerServer.Controllers
                 !CheminsSecurises.EstNomSimple(requete.NomModele))
                 return BadRequest("Les noms ne doivent contenir ni « / » ni « \\ », et ne peuvent pas être « . » ou « .. ».");
 
+            if (new[] { requete.NomFamille, requete.NomSujet, requete.NomModele }.Any(FiltreElementsMasques.EstNomMasque))
+                return BadRequest("Les noms commençant par « . » ou « @ » et les noms système sont réservés.");
+
             try
             {
                 var roots = configuration.GetSection("ScannerSettings:RootDirectories").Get<string[]>();
@@ -319,7 +322,9 @@ namespace StlExplorerServer.Controllers
                     await fichier.CopyToAsync(stream);
 
                     var ext = System.IO.Path.GetExtension(fichier.FileName);
-                    if (extensionsImages.Contains(ext) && !modele.CheminsImages.Contains(cheminFichier))
+                    if (extensionsImages.Contains(ext)
+                        && !FiltreElementsMasques.EstNomMasque(Path.GetFileName(cheminFichier))
+                        && !modele.CheminsImages.Contains(cheminFichier))
                     {
                         modele.CheminsImages.Add(cheminFichier);
                     }
@@ -405,6 +410,7 @@ namespace StlExplorerServer.Controllers
                         await fichier.CopyToAsync(stream);
 
                     if (extensionsImages.Contains(Path.GetExtension(cheminFichier))
+                        && !FiltreElementsMasques.EstCheminRelatifMasque(Path.GetRelativePath(racine, cheminFichier))
                         && !modele.CheminsImages.Contains(cheminFichier))
                     {
                         modele.CheminsImages.Add(cheminFichier);
@@ -446,8 +452,8 @@ namespace StlExplorerServer.Controllers
 
             try
             {
-                var images = Directory
-                    .EnumerateFiles(modele.CheminDossier, "*.*", SearchOption.AllDirectories)
+                var images = FiltreElementsMasques
+                    .EnumererFichiersVisibles(modele.CheminDossier)
                     .Where(f => Path.GetExtension(f).ToLowerInvariant()
                         is ".jpg" or ".jpeg" or ".png" or ".webp")
                     .ToList();
@@ -539,41 +545,45 @@ namespace StlExplorerServer.Controllers
 
             var contenu = new ContenuModele();
 
-            foreach (var dir in Directory.GetDirectories(modele.CheminDossier))
-                contenu.Dossiers.Add(Path.GetFileName(dir));
+            var dossierModele = new DirectoryInfo(modele.CheminDossier);
 
-            foreach (var file in Directory.GetFiles(modele.CheminDossier))
+            foreach (var dir in dossierModele.GetDirectories().Where(FiltreElementsMasques.EstVisible))
+                contenu.Dossiers.Add(dir.Name);
+
+            var fichiersVisibles = dossierModele.GetFiles().Where(FiltreElementsMasques.EstVisible).ToList();
+
+            foreach (var file in fichiersVisibles)
             {
-                var fileName = Path.GetFileName(file);
-                contenu.Fichiers.Add(fileName);
+                contenu.Fichiers.Add(file.Name);
 
-                if (extensions3D.Contains(Path.GetExtension(file)))
-                    contenu.Fichiers3D.Add(new Fichier3D { Nom = fileName });
+                if (extensions3D.Contains(file.Extension))
+                    contenu.Fichiers3D.Add(new Fichier3D { Nom = file.Name });
             }
 
             // Détecter les fichiers 3D à l'intérieur des archives (ZIP, RAR, 7z)
             var extensionsArchives = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
                 { ".zip", ".rar", ".7z" };
 
-            foreach (var file in Directory.GetFiles(modele.CheminDossier))
+            foreach (var file in fichiersVisibles)
             {
-                if (!extensionsArchives.Contains(Path.GetExtension(file)))
+                if (!extensionsArchives.Contains(file.Extension))
                     continue;
 
                 try
                 {
-                    using var archive = ArchiveFactory.OpenArchive(file);
+                    using var archive = ArchiveFactory.OpenArchive(file.FullName);
                     foreach (var entry in archive.Entries)
                     {
                         if (entry.IsDirectory) continue;
                         var entryName = entry.Key;
                         if (!string.IsNullOrEmpty(entryName)
-                            && extensions3D.Contains(Path.GetExtension(entryName)))
+                            && extensions3D.Contains(Path.GetExtension(entryName))
+                            && !FiltreElementsMasques.EstCheminRelatifMasque(entryName))
                         {
                             contenu.Fichiers3D.Add(new Fichier3D
                             {
                                 Nom = entryName,
-                                NomArchive = Path.GetFileName(file)
+                                NomArchive = file.Name
                             });
                         }
                     }
@@ -832,6 +842,9 @@ namespace StlExplorerServer.Controllers
 
             if (!CheminsSecurises.EstNomSimple(requete.NouveauNom))
                 return BadRequest("Le nom ne doit contenir ni « / » ni « \\ », et ne peut pas être « . » ou « .. ».");
+
+            if (FiltreElementsMasques.EstNomMasque(requete.NouveauNom))
+                return BadRequest("Les noms commençant par « . » ou « @ » et les noms système sont réservés.");
 
             var modele = repository.GetModeleById(id);
             if (modele == null) return NotFound();

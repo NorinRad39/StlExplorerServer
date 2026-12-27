@@ -199,6 +199,14 @@ namespace StlExplorerServer.Services
                 StringComparer.OrdinalIgnoreCase
             );
 
+            // Un disque sans aucun dossier modèle signale un partage mal monté : rien n'est supprimé.
+            if (cheminsModelesDisque.Count == 0 && modelesEnBase.Count > 0)
+            {
+                logger.LogError("Aucun dossier modèle lu sous {Path} : suppression annulée.", path);
+                AjouterLogScan($"⚠ Aucun dossier modèle lu sous {path} : suppression annulée.");
+                return;
+            }
+
             foreach (var modele in modelesEnBase)
             {
                 if (!cheminsModelesDisque.Contains(modele.CheminDossier))
@@ -225,13 +233,13 @@ namespace StlExplorerServer.Services
         private static IEnumerable<DirectoryInfo> GetModeleDirectories(DirectoryInfo rootDirectory)
         {
             // Niveau 1 : Famille - On parcourt les dossiers de Familles
-            foreach (var familleDir in rootDirectory.GetDirectories())
+            foreach (var familleDir in rootDirectory.GetDirectories().Where(FiltreElementsMasques.EstVisible))
             {
                 // Niveau 2 : Sujet - Pour chaque Famille, on parcourt les dossiers de Sujets
-                foreach (var sujetDir in familleDir.GetDirectories())
+                foreach (var sujetDir in familleDir.GetDirectories().Where(FiltreElementsMasques.EstVisible))
                 {
                     // Niveau 3 : Modele - Pour chaque Sujet, on parcourt les dossiers de Modèles
-                    foreach (var modeleDir in sujetDir.GetDirectories())
+                    foreach (var modeleDir in sujetDir.GetDirectories().Where(FiltreElementsMasques.EstVisible))
                     {
                         // Les sous-dossiers au-delà (Niveau 4+) comme 'reparé', 'evidé' à l'intérieur de modeleDir
                         // ne seront JAMAIS parcourus par cette boucle, ils sont sains et saufs !
@@ -263,7 +271,7 @@ namespace StlExplorerServer.Services
         /// Récupère en base de données le Sujet existant, ou en crée un nouveau s'il n'existe pas encore.
         /// </summary>
         /// <param name="parentDirectory">Le répertoire parent du modèle (qui correspond au Sujet).</param>
-        /// <returns>Une instance de <see cref="Sujet"/>, existante ou nouvellement créée. Null si le dossier parent est null.</returns>
+        /// <returns>Une instance de <see cref="Sujet"/>, existante ou nouvellement créée. Null si le dossier parent ou la famille est introuvable.</returns>
         private Sujet? GetOrCreateSujet(DirectoryInfo? parentDirectory)
         {
             // Sécurité : si on arrive à la racine du disque dur, le parentDirectory sera null.
@@ -272,8 +280,15 @@ namespace StlExplorerServer.Services
                 return null;
             }
 
-            // On interroge la base de données : Ce sujet existe-t-il déjà ?
-            var existingSujet = metadataRepository.GetSujetByName(parentDirectory.Name);
+            // La Famille (le répertoire grand-parent) distingue les sujets de même nom
+            var famille = GetOrCreateFamille(parentDirectory.Parent);
+            if (famille == null)
+            {
+                return null;
+            }
+
+            // On interroge la base de données : Ce sujet existe-t-il déjà dans cette famille ?
+            var existingSujet = metadataRepository.GetSujetByNameAndFamilleId(parentDirectory.Name, famille.FamilleID);
             if (existingSujet != null)
             {
                 return existingSujet;
@@ -283,8 +298,7 @@ namespace StlExplorerServer.Services
             var sujet = new Sujet
             {
                 NomSujet = parentDirectory.Name,
-                // On fait de même pour la Famille (le répertoire grand-parent)
-                Famille = GetOrCreateFamille(parentDirectory.Parent)
+                Famille = famille
             };
 
             // On l'enregistre dans la base de données après sa création
@@ -331,9 +345,8 @@ namespace StlExplorerServer.Services
         private Modele GetOrCreateModele(DirectoryInfo directory)
         {
             // Chercher les images dans le dossier (Niveau 3) et ses sous-dossiers
-            var imageFiles = directory.GetFiles("*.*", SearchOption.AllDirectories)
-                .Where(file => file.Extension.ToLower() is ".jpg" or ".jpeg" or ".png" or ".webp")
-                .Select(file => file.FullName)
+            var imageFiles = FiltreElementsMasques.EnumererFichiersVisibles(directory.FullName)
+                .Where(f => Path.GetExtension(f).ToLower() is ".jpg" or ".jpeg" or ".png" or ".webp")
                 .ToList();
 
             // Évite la création en double si le scan est relancé
@@ -342,6 +355,17 @@ namespace StlExplorerServer.Services
             {
                 // Mise à jour des images au cas où de nouvelles ont été ajoutées
                 existingModele.CheminsImages = imageFiles;
+                // Rattache le modèle au sujet et à la famille indiqués par son dossier.
+                var sujetDuDossier = GetOrCreateSujet(directory.Parent);
+                if (sujetDuDossier != null)
+                {
+                    if (existingModele.SujetID != sujetDuDossier.SujetID)
+                    {
+                        logger.LogInformation("Modèle rattaché au sujet de son dossier : {Chemin}", directory.FullName);
+                    }
+                    existingModele.Sujet = sujetDuDossier;
+                    existingModele.SujetID = sujetDuDossier.SujetID;
+                }
                 metadataRepository.UpdateModele(existingModele);
                 AjouterLogScan($"🔄 {directory.Parent?.Parent?.Name} > {directory.Parent?.Name} > {directory.Name} ({imageFiles.Count} img)");
                 return existingModele;

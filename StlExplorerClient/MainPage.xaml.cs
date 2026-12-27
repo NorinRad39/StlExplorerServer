@@ -641,12 +641,14 @@ namespace StlExplorerClient
             SujetEntry.Text = sujet;
             _majProgrammatique = false;
 
-            // Déduire la famille si elle est vide (sans vider les champs ni rouvrir les listes)
+            // Déduire la famille si elle est vide et que le sujet n'existe que dans une seule famille
+            // (sans vider les champs ni rouvrir les listes)
             _majProgrammatique = true;
-            var premierModele = _allModeles.FirstOrDefault(m => m.NomSujet == sujet);
-            if (premierModele != null && string.IsNullOrEmpty(FamilleEntry.Text))
+            if (string.IsNullOrEmpty(FamilleEntry.Text))
             {
-                FamilleEntry.Text = premierModele.NomFamille;
+                var famillesDuSujet = _allModeles.Where(m => m.NomSujet == sujet)
+                    .Select(m => m.NomFamille).Distinct().ToList();
+                if (famillesDuSujet.Count == 1) FamilleEntry.Text = famillesDuSujet[0];
             }
 
             var famille = FamilleEntry.Text;
@@ -701,14 +703,17 @@ namespace StlExplorerClient
             ModeleEntry.Text = nomModele;
             _majProgrammatique = false;
 
-            // Déduire Famille et Sujet si vides (sans vider les champs ni rouvrir les listes)
+            // Déduire Famille et Sujet si vides, seulement quand les homonymes compatibles avec les
+            // champs remplis n'en désignent qu'un (sans vider les champs ni rouvrir les listes)
             _majProgrammatique = true;
-            var modele = _allModeles.FirstOrDefault(m => m.Description == nomModele);
-            if (modele != null)
-            {
-                if (string.IsNullOrEmpty(SujetEntry.Text)) SujetEntry.Text = modele.NomSujet;
-                if (string.IsNullOrEmpty(FamilleEntry.Text)) FamilleEntry.Text = modele.NomFamille;
-            }
+            var candidats = _allModeles.Where(m => m.Description == nomModele
+                    && (string.IsNullOrEmpty(SujetEntry.Text) || m.NomSujet == SujetEntry.Text)
+                    && (string.IsNullOrEmpty(FamilleEntry.Text) || m.NomFamille == FamilleEntry.Text))
+                .ToList();
+            var sujetsCandidats = candidats.Select(m => m.NomSujet).Distinct().ToList();
+            var famillesCandidates = candidats.Select(m => m.NomFamille).Distinct().ToList();
+            if (string.IsNullOrEmpty(SujetEntry.Text) && sujetsCandidats.Count == 1) SujetEntry.Text = sujetsCandidats[0];
+            if (string.IsNullOrEmpty(FamilleEntry.Text) && famillesCandidates.Count == 1) FamilleEntry.Text = famillesCandidates[0];
             _majProgrammatique = false;
 
             FermerClavier();

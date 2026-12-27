@@ -7,7 +7,7 @@
 ;
 ;  Compilation manuelle equivalente :
 ;    "C:\Program Files\Inno Setup 7\ISCC.exe" installer\StlExplorer.iss ^
-;        /DVersionApp=1.1.0 /DDossierSource=..\publish\windows
+;        /DVersionApp=1.1.0 /DDossierSource=..\publish\windows-setup
 ; ============================================================
 
 #ifndef VersionApp
@@ -15,7 +15,7 @@
 #endif
 
 #ifndef DossierSource
-  #define DossierSource "..\publish\windows"
+  #define DossierSource "..\publish\windows-setup"
 #endif
 
 #define NomApp "STL Explorer"
@@ -63,6 +63,9 @@ Name: "french"; MessagesFile: "compiler:Languages\French.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "Creer un raccourci sur le Bureau"; GroupDescription: "Raccourcis :"
+
+[InstallDelete]
+Type: files; Name: "{app}\resources.pri"
 
 [Files]
 Source: "{#DossierSource}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs

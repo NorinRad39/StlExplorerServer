@@ -333,6 +333,8 @@ namespace StlExplorerClient.Services
                           | Android.Content.ActivityFlags.GrantReadUriPermission);
             contexte.StartActivity(intent);
 #elif WINDOWS
+            WinUI.GeometrieFenetre.Enregistrer();
+
             // /SILENT : l'installateur Inno Setup se déroule sans questions, avec sa barre de progression.
             System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
             {
